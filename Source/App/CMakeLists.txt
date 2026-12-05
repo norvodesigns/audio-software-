@@ -5,9 +5,7 @@ juce_add_gui_app(Fermata
     VERSION "${PROJECT_VERSION}"
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "Fermata records audio from your interface."
-    DOCUMENT_EXTENSIONS fermata
-    HARDENED_RUNTIME_ENABLED TRUE
-    HARDENED_RUNTIME_OPTIONS com.apple.security.device.audio-input)
+    DOCUMENT_EXTENSIONS fermata)
 
 target_sources(Fermata PRIVATE
     Main.cpp
