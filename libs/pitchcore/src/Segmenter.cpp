@@ -1,0 +1,403 @@
+#include "Segmenter.h"
+
+#include <algorithm>
+#include <cmath>
+#include <numeric>
+
+namespace pitchcore::detail {
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+
+struct Extremum {
+    int frame;
+    double value;
+    bool isMax;
+};
+
+bool isNaN(double v) { return std::isnan(v); }
+
+int framesFor(const Analysis& a, double seconds) {
+    return std::max(1, static_cast<int>(std::lround(seconds * a.sampleRate / a.hopSize)));
+}
+
+// Alternating extrema with hysteresis `h` over v[a, b).
+std::vector<Extremum> findExtrema(const std::vector<double>& v, int a, int b, double h) {
+    std::vector<Extremum> out;
+    if (b - a < 3) return out;
+    int mode = 0;  // 0 unknown, +1 looking for a maximum, -1 looking for a minimum
+    double hi = v[static_cast<size_t>(a)], lo = hi;
+    int hiI = a, loI = a;
+    for (int i = a + 1; i < b; ++i) {
+        const double x = v[static_cast<size_t>(i)];
+        if (x > hi) { hi = x; hiI = i; }
+        if (x < lo) { lo = x; loI = i; }
+        if (mode >= 0 && x < hi - h) {
+            if (hiI > a) out.push_back({hiI, hi, true});
+            mode = -1;
+            lo = x;
+            loI = i;
+        } else if (mode <= 0 && x > lo + h) {
+            if (loI > a) out.push_back({loI, lo, false});
+            mode = +1;
+            hi = x;
+            hiI = i;
+        }
+    }
+    return out;
+}
+
+double median(std::vector<double> v) {
+    if (v.empty()) return 0.0;
+    const size_t m = v.size() / 2;
+    std::nth_element(v.begin(), v.begin() + static_cast<long>(m), v.end());
+    return v[m];
+}
+
+// Vibrato-free centre curve for a voiced run [a, b) of pitch p (no NaN inside the run).
+void centreCurve(const Analysis& A, const AnalysisSettings& S, const std::vector<double>& p, int a, int b,
+                 std::vector<double>& c) {
+    const double hopSec = A.hopSize / A.sampleRate;
+    // Light smoothing for extremum picking.
+    std::vector<double> ps(p.size(), 0.0);
+    for (int i = a; i < b; ++i) {
+        double sum = 0.0;
+        int n = 0;
+        for (int k = std::max(a, i - 1); k <= std::min(b - 1, i + 1); ++k) { sum += p[static_cast<size_t>(k)]; ++n; }
+        ps[static_cast<size_t>(i)] = sum / n;
+    }
+    // Default: 5-frame moving average (keeps note changes and trills sharp).
+    for (int i = a; i < b; ++i) {
+        double sum = 0.0;
+        int n = 0;
+        for (int k = std::max(a, i - 2); k <= std::min(b - 1, i + 2); ++k) { sum += p[static_cast<size_t>(k)]; ++n; }
+        c[static_cast<size_t>(i)] = sum / n;
+    }
+
+    const auto ext = findExtrema(ps, a, b, 3.0);
+    if (ext.size() < 4) return;
+    const double minHalf = 0.5 / S.maxVibratoRateHz, maxHalf = 0.5 / S.minVibratoRateHz;
+    auto validPair = [&](size_t k) {
+        const double dt = (ext[k + 1].frame - ext[k].frame) * hopSec;
+        const double dv = std::abs(ext[k + 1].value - ext[k].value);
+        return dt >= minHalf && dt <= maxHalf && dv <= S.maxVibratoExtentCents;
+    };
+    // Consecutive vibrato half-cycles oscillate around the same centre; a note change moves the
+    // midpoint of the half-cycle by about half the interval, which ends the chain.
+    auto continues = [&](size_t k) {
+        const double m0 = 0.5 * (ext[k - 1].value + ext[k].value);
+        const double m1 = 0.5 * (ext[k].value + ext[k + 1].value);
+        return std::abs(m1 - m0) <= 25.0;
+    };
+    size_t k = 0;
+    while (k + 1 < ext.size()) {
+        if (!validPair(k)) { ++k; continue; }
+        size_t e = k;  // chain covers extrema k .. e+1
+        while (e + 1 < ext.size() && validPair(e) && (e == k || continues(e))) ++e;
+        // extrema k .. e are connected by valid half cycles (e - k half cycles)
+        if (e - k >= 3) {
+            std::vector<std::pair<int, double>> pts;
+            for (size_t j = k + 1; j + 1 <= e; ++j) {
+                const int f0 = ext[j - 1].frame, f1 = ext[j + 1].frame;
+                double sum = 0.0;
+                for (int f = f0; f < f1; ++f) sum += p[static_cast<size_t>(f)];
+                pts.emplace_back(ext[j].frame, sum / std::max(1, f1 - f0));
+            }
+            const int from = ext[k].frame, to = ext[e].frame;
+            size_t seg = 0;
+            for (int f = from; f <= to; ++f) {
+                double val;
+                if (f <= pts.front().first) {
+                    val = pts.front().second;
+                } else if (f >= pts.back().first) {
+                    val = pts.back().second;
+                } else {
+                    while (seg + 1 < pts.size() && pts[seg + 1].first < f) ++seg;
+                    const auto& p0 = pts[seg];
+                    const auto& p1 = pts[seg + 1];
+                    const double t = static_cast<double>(f - p0.first) / (p1.first - p0.first);
+                    val = p0.second + t * (p1.second - p0.second);
+                }
+                c[static_cast<size_t>(f)] = val;
+            }
+        }
+        k = (e > k) ? e : k + 1;
+    }
+}
+
+}  // namespace
+
+void framesOf(const Analysis& A, SampleIndex start, SampleIndex end, int& first, int& last) {
+    const SampleIndex half = A.hopSize / 2;
+    const int T = static_cast<int>(A.frames.size());
+    first = static_cast<int>(std::clamp<SampleIndex>((start + half) / A.hopSize, 0, T));
+    last = static_cast<int>(std::clamp<SampleIndex>((end + half) / A.hopSize, 0, T));
+    if (end >= A.numSamples) last = T;
+}
+
+PitchMeasurement measureFrames(const Analysis& A, int a, int b, int head, int tail, double minRate, double maxRate) {
+    PitchMeasurement m;
+    const int T = static_cast<int>(A.frames.size());
+    a = std::clamp(a, 0, T);
+    b = std::clamp(b, a, T);
+    const int from = std::min(b, a + std::max(0, head)), to = std::max(from, b - std::max(0, tail));
+    const double hopSec = A.hopSize / A.sampleRate;
+    if (to <= from) return m;
+
+    std::vector<double> c, raw;
+    std::vector<int> idx;
+    double conf = 0.0;
+    for (int f = from; f < to; ++f) {
+        const auto& fr = A.frames[static_cast<size_t>(f)];
+        if (fr.voiced()) conf += fr.voicedProb * std::clamp(1.0 - fr.aperiodicity, 0.0, 1.0) * 0.5 + 0.5 * fr.voicedProb;
+        const double cc = f < static_cast<int>(A.centerCents.size()) ? A.centerCents[static_cast<size_t>(f)] : NAN;
+        if (isNaN(cc)) continue;
+        const double pc = A.frameCents(static_cast<size_t>(f));
+        c.push_back(cc);
+        raw.push_back(isNaN(pc) ? cc : pc);
+        idx.push_back(f);
+    }
+    m.confidence = conf / (to - from);
+    m.voicedSeconds = static_cast<double>(c.size()) * hopSec;
+    m.valid = c.size() >= 4 && 4 * c.size() >= static_cast<size_t>(to - from);
+    if (c.empty()) return m;
+
+    // Perceived centre: confidence-weighted mean of the vibrato-free curve, outliers (transitions,
+    // scoops) excluded around the median.
+    const double med = median(c);
+    double sum = 0.0, wsum = 0.0;
+    for (size_t i = 0; i < c.size(); ++i) {
+        const double dev = std::abs(c[i] - med);
+        if (dev > 35.0) continue;
+        const double vp = A.frames[static_cast<size_t>(idx[i])].voicedProb;
+        const double w = (0.05 + vp * vp) * std::clamp((35.0 - dev) / 15.0, 0.0, 1.0);
+        sum += w * c[i];
+        wsum += w;
+    }
+    m.perceivedCents = wsum > 0.0 ? sum / wsum : med;
+
+    // Drift: least-squares slope of the vibrato-free curve over the stable part.
+    {
+        double sx = 0, sy = 0, sxx = 0, sxy = 0;
+        int n = 0;
+        for (size_t i = 0; i < c.size(); ++i) {
+            if (std::abs(c[i] - med) > 35.0) continue;
+            const double x = idx[i];
+            sx += x; sy += c[i]; sxx += x * x; sxy += x * c[i];
+            ++n;
+        }
+        if (n >= 3) {
+            const double den = n * sxx - sx * sx;
+            if (den > 0) m.driftCents = (n * sxy - sx * sy) / den * (idx.back() - idx.front());
+        }
+    }
+
+    // Vibrato from the residual raw - centre.
+    {
+        double ss = 0.0;
+        int crossings = 0, sign = 0, firstCross = -1, lastCross = -1;
+        for (size_t i = 0; i < c.size(); ++i) {
+            const double r = raw[i] - c[i];
+            ss += r * r;
+            const int sg = r > 2.0 ? 1 : (r < -2.0 ? -1 : 0);
+            if (sg != 0 && sg != sign) {
+                if (sign != 0) {
+                    ++crossings;
+                    if (firstCross < 0) firstCross = idx[i];
+                    lastCross = idx[i];
+                }
+                sign = sg;
+            }
+        }
+        const double depth = std::sqrt(2.0 * ss / static_cast<double>(c.size()));
+        if (crossings >= 3 && lastCross > firstCross) {
+            const double rate = (crossings - 1) / (2.0 * (lastCross - firstCross) * hopSec);
+            if (rate >= minRate && rate <= maxRate && depth >= 4.0) {
+                m.vibratoRateHz = rate;
+                m.vibratoDepthCents = depth;
+            }
+        }
+    }
+    return m;
+}
+
+void computeNoteStats(const Analysis& A, const AnalysisSettings& S, Note& note) {
+    int a, b;
+    framesOf(A, note.start, note.end, a, b);
+    note.centerCents = 0.0;
+    note.vibratoRateHz = note.vibratoDepthCents = note.driftCents = 0.0;
+    note.confidence = 0.0f;
+    if (b <= a) return;
+    const int T = static_cast<int>(A.frames.size());
+    // Leave out legato transitions, where the previous note and its reverb still sound.
+    const int guard = framesFor(A, 0.03);
+    const bool legatoIn = a > 0 && A.frames[static_cast<size_t>(a - 1)].voiced();
+    const bool legatoOut = b < T && A.frames[static_cast<size_t>(b)].voiced();
+    const int head = legatoIn && (b - a) > 4 * guard ? guard : 0;
+    const int tail = legatoOut && (b - a) > 4 * guard ? guard : 0;
+    const auto m = measureFrames(A, a, b, head, tail, S.minVibratoRateHz, S.maxVibratoRateHz);
+
+    double conf = 0.0, aper = 0.0;
+    for (int f = a; f < b; ++f) {
+        conf += A.frames[static_cast<size_t>(f)].voicedProb;
+        aper += A.frames[static_cast<size_t>(f)].aperiodicity;
+    }
+    note.confidence = static_cast<float>(conf / (b - a));
+    aper /= (b - a);
+    if (m.voicedSeconds <= 0.0) return;
+    note.centerCents = m.perceivedCents;
+    note.vibratoRateHz = m.vibratoRateHz;
+    note.vibratoDepthCents = m.vibratoDepthCents;
+    note.driftCents = m.driftCents;
+    note.correctable = note.confidence >= S.minCorrectableConfidence && aper < 0.4;
+}
+
+void segmentNotes(Analysis& A, const AnalysisSettings& S) {
+    const int T = static_cast<int>(A.frames.size());
+    A.notes.clear();
+    A.centerCents.assign(static_cast<size_t>(T), kNoPitch);
+    if (T == 0) return;
+
+    std::vector<double> p(static_cast<size_t>(T), NAN);
+    for (int t = 0; t < T; ++t)
+        if (A.frames[static_cast<size_t>(t)].voiced()) p[static_cast<size_t>(t)] = hzToCents(A.frames[static_cast<size_t>(t)].f0Hz);
+
+    // Bridge short dropouts.
+    const int gapMax = framesFor(A, S.maxGapFillSeconds);
+    for (int t = 0; t < T;) {
+        if (!isNaN(p[static_cast<size_t>(t)])) { ++t; continue; }
+        int u = t;
+        while (u < T && isNaN(p[static_cast<size_t>(u)])) ++u;
+        if (t > 0 && u < T && u - t <= gapMax &&
+            std::abs(p[static_cast<size_t>(t - 1)] - p[static_cast<size_t>(u)]) < 150.0) {
+            const double p0 = p[static_cast<size_t>(t - 1)], p1 = p[static_cast<size_t>(u)];
+            for (int k = t; k < u; ++k) p[static_cast<size_t>(k)] = p0 + (p1 - p0) * (k - t + 1) / (u - t + 1);
+        }
+        t = u;
+    }
+
+    // Grid offset: the player's own reference relative to A440 equal temperament (circular mean).
+    double gs = 0.0, gc = 0.0;
+    for (int t = 0; t < T; ++t) {
+        if (isNaN(p[static_cast<size_t>(t)])) continue;
+        const double w = A.frames[static_cast<size_t>(t)].voicedProb + 1e-3;
+        const double ang = 2.0 * kPi * p[static_cast<size_t>(t)] / 100.0;
+        gs += w * std::sin(ang);
+        gc += w * std::cos(ang);
+    }
+    const double offset = (gs == 0.0 && gc == 0.0) ? 0.0 : std::atan2(gs, gc) * 100.0 / (2.0 * kPi);
+    const auto gridNote = [&](double cents) { return static_cast<int>(std::lround((cents - offset) / 100.0)); };
+    const auto gridCents = [&](int q) { return 100.0 * q + offset; };
+
+    const int minNote = framesFor(A, S.minNoteSeconds);
+    const double core = 50.0 - S.noteHysteresisCents;
+    std::vector<double> c(static_cast<size_t>(T), NAN);
+
+    struct Seg {
+        int start, end;
+    };
+    std::vector<Seg> segments;
+
+    for (int t = 0; t < T;) {
+        if (isNaN(p[static_cast<size_t>(t)])) { ++t; continue; }
+        int a = t;
+        int b = t;
+        while (b < T && !isNaN(p[static_cast<size_t>(b)])) ++b;
+        t = b;
+        if (b - a < minNote) continue;
+
+        centreCurve(A, S, p, a, b, c);
+
+        // Pitch-change boundaries on the vibrato-free curve.
+        std::vector<int> bounds;
+        {
+            std::vector<double> head;
+            for (int i = a; i < std::min(b, a + minNote); ++i) head.push_back(c[static_cast<size_t>(i)]);
+            int qCur = gridNote(median(head));
+            int pendingQ = 0, pendingStart = -1;
+            int segStart = a;
+            for (int i = a; i < b; ++i) {
+                const double ci = c[static_cast<size_t>(i)];
+                const int qi = gridNote(ci);
+                if (pendingStart >= 0 && qi != pendingQ) pendingStart = -1;
+                if (pendingStart < 0 && qi != qCur && std::abs(ci - gridCents(qi)) <= core) {
+                    pendingQ = qi;
+                    pendingStart = i;
+                }
+                if (pendingStart >= 0 && i - pendingStart + 1 >= minNote) {
+                    // Boundary: where the curve crossed the midpoint between the two notes.
+                    const double mid = 0.5 * (gridCents(qCur) + gridCents(pendingQ));
+                    const bool up = pendingQ > qCur;
+                    int j = pendingStart;
+                    while (j - 1 > segStart && (up ? c[static_cast<size_t>(j - 1)] >= mid : c[static_cast<size_t>(j - 1)] <= mid)) --j;
+                    if (j - segStart >= minNote) {
+                        bounds.push_back(j);
+                        segStart = j;
+                    }
+                    qCur = pendingQ;
+                    pendingStart = -1;
+                }
+            }
+        }
+
+        // Re-articulations of the same pitch: level dips (bow changes, separate strokes).
+        std::vector<int> all;
+        {
+            std::vector<int> edges;
+            edges.push_back(a);
+            edges.insert(edges.end(), bounds.begin(), bounds.end());
+            edges.push_back(b);
+            const int w = framesFor(A, 0.12);
+            const int localW = framesFor(A, 0.02);
+            for (size_t e = 0; e + 1 < edges.size(); ++e) {
+                const int s0 = edges[e], s1 = edges[e + 1];
+                all.push_back(s0);
+                int last = s0;
+                for (int i = s0 + minNote; i <= s1 - minNote; ++i) {
+                    const float ri = A.frames[static_cast<size_t>(i)].rmsDb;
+                    bool isMin = true;
+                    for (int k = std::max(s0, i - localW); k <= std::min(s1 - 1, i + localW) && isMin; ++k)
+                        if (A.frames[static_cast<size_t>(k)].rmsDb < ri) isMin = false;
+                    if (!isMin) continue;
+                    float before = ri, after = ri;
+                    for (int k = std::max(s0, i - w); k < i; ++k) before = std::max(before, A.frames[static_cast<size_t>(k)].rmsDb);
+                    for (int k = i + 1; k <= std::min(s1 - 1, i + w); ++k) after = std::max(after, A.frames[static_cast<size_t>(k)].rmsDb);
+                    // Vibrato modulates the level through the body resonances, so a dip alone is not
+                    // enough: a bow change or new stroke also disturbs periodicity at the dip.
+                    float vpAround = 0.0f, apAround = 1.0f;
+                    for (int k = std::max(s0, i - w); k <= std::min(s1 - 1, i + w); ++k) {
+                        vpAround = std::max(vpAround, A.frames[static_cast<size_t>(k)].voicedProb);
+                        apAround = std::min(apAround, A.frames[static_cast<size_t>(k)].aperiodicity);
+                    }
+                    const auto& fi = A.frames[static_cast<size_t>(i)];
+                    const float depth = std::min(before - ri, after - ri);
+                    const bool disturbed = fi.voicedProb < 0.5f * vpAround || fi.aperiodicity > apAround + 0.12f ||
+                                           depth >= 2.0 * S.rearticulationDipDb;
+                    if (depth >= S.rearticulationDipDb && disturbed && i - last >= minNote) {
+                        all.push_back(i);
+                        last = i;
+                        i += minNote - 1;
+                    }
+                }
+            }
+            all.push_back(b);
+        }
+        for (size_t e = 0; e + 1 < all.size(); ++e) segments.push_back({all[e], all[e + 1]});
+    }
+
+    for (int t = 0; t < T; ++t) A.centerCents[static_cast<size_t>(t)] = static_cast<float>(c[static_cast<size_t>(t)]);
+
+    const SampleIndex half = A.hopSize / 2;
+    for (const auto& s : segments) {
+        Note n;
+        n.start = std::max<SampleIndex>(0, static_cast<SampleIndex>(s.start) * A.hopSize - half);
+        n.end = std::min<SampleIndex>(A.numSamples, static_cast<SampleIndex>(s.end) * A.hopSize - half);
+        if (s.end >= T) n.end = A.numSamples;
+        if (n.end <= n.start) continue;
+        A.notes.push_back(n);
+    }
+    for (auto& n : A.notes) computeNoteStats(A, S, n);
+}
+
+}  // namespace pitchcore::detail
