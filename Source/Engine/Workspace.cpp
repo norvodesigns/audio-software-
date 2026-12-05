@@ -1,0 +1,356 @@
+#include "Workspace.h"
+
+namespace fermata
+{
+
+namespace
+{
+    constexpr double defaultSampleRate = 96000.0;
+
+    juce::PropertiesFile::Options settingsOptions()
+    {
+        juce::PropertiesFile::Options o;
+        o.applicationName = "Fermata";
+        o.filenameSuffix = ".settings";
+        o.folderName = "Fermata";
+        o.osxLibrarySubFolder = "Application Support";
+        o.storageFormat = juce::PropertiesFile::storeAsXML;
+        return o;
+    }
+}
+
+Workspace::Workspace (const juce::File& settingsFile, bool openAudioDevice)
+{
+    formatManager.registerBasicFormats();
+
+    settings = settingsFile != juce::File() ? std::make_unique<juce::PropertiesFile> (settingsFile, settingsOptions())
+                                            : std::make_unique<juce::PropertiesFile> (settingsOptions());
+
+    sources = std::make_unique<SourceManager> (formatManager);
+    engine = std::make_unique<AudioEngine> (deviceManager, *sources);
+    waveforms = std::make_unique<WaveformCache> (*sources);
+
+    if (openAudioDevice)
+    {
+        auto saved = settings->getXmlValue ("audioDevice");
+        openDefaultDevice (saved.get());
+    }
+
+    newUntitledSession();
+    startTimer (60 * 1000);
+}
+
+Workspace::~Workspace()
+{
+    stopTimer();
+    if (engine->isRecording())
+        engine->stop();
+    jobs.cancelAll();
+    engine->setSession (nullptr, nullptr);
+    waveforms->setSession (nullptr);
+    sources->setSession (nullptr);
+}
+
+void Workspace::openDefaultDevice (const juce::XmlElement* savedState)
+{
+    const auto error = deviceManager.initialise (32, 2, savedState, true);
+    if (error.isNotEmpty())
+        juce::Logger::writeToLog ("Audio device: " + error);
+
+    if (savedState != nullptr)
+        return;
+
+    // First run: prefer ASIO on Windows, and a Focusrite/Scarlett device if one is connected.
+    for (auto* type : deviceManager.getAvailableDeviceTypes())
+    {
+        type->scanForDevices();
+        if (type->getTypeName() == "ASIO" && type->getDeviceNames().size() > 0)
+            deviceManager.setCurrentAudioDeviceType ("ASIO", true);
+    }
+
+    if (auto* type = deviceManager.getCurrentDeviceTypeObject())
+    {
+        auto setup = deviceManager.getAudioDeviceSetup();
+        bool changed = false;
+
+        for (auto& name : type->getDeviceNames (true))
+            if (name.containsIgnoreCase ("scarlett") || name.containsIgnoreCase ("focusrite"))
+            {
+                setup.inputDeviceName = name;
+                changed = true;
+                break;
+            }
+
+        for (auto& name : type->getDeviceNames (false))
+            if (name.containsIgnoreCase ("scarlett") || name.containsIgnoreCase ("focusrite"))
+            {
+                setup.outputDeviceName = name;
+                changed = true;
+                break;
+            }
+
+        if (changed)
+        {
+            setup.useDefaultInputChannels = true;
+            setup.useDefaultOutputChannels = true;
+            deviceManager.setAudioDeviceSetup (setup, true);
+        }
+    }
+}
+
+void Workspace::saveDeviceSettings()
+{
+    if (auto xml = deviceManager.createStateXml())
+        settings->setValue ("audioDevice", xml.get());
+    settings->saveIfNeeded();
+}
+
+//==============================================================================
+void Workspace::attachSession (std::unique_ptr<Session> newSession)
+{
+    if (engine->isPlaying())
+        engine->stop();
+
+    engine->setSession (nullptr, nullptr);
+    waveforms->setSession (nullptr);
+
+    editOps.reset();
+    session = std::move (newSession);
+    editOps = std::make_unique<EditOps> (*session);
+
+    sources->setSession (session.get());
+    waveforms->setSession (session.get());
+    engine->setSession (session.get(), editOps.get());
+
+    sendChangeMessage();
+}
+
+void Workspace::newUntitledSession (double sampleRate)
+{
+    if (sampleRate <= 0)
+    {
+        sampleRate = defaultSampleRate;
+        if (auto* device = deviceManager.getCurrentAudioDevice())
+            if (device->getCurrentSampleRate() > 0)
+                sampleRate = device->getCurrentSampleRate();
+    }
+
+    auto s = std::make_unique<Session> (sampleRate);
+    attachSession (std::move (s));
+}
+
+juce::Result Workspace::newSession (const juce::File& parentFolder, const juce::String& name, double sampleRate)
+{
+    const auto legal = juce::File::createLegalFileName (name.trim());
+    if (legal.isEmpty())
+        return juce::Result::fail ("Please give the session a name.");
+
+    auto folder = parentFolder.getChildFile (legal);
+    if (folder.exists() && folder.getNumberOfChildFiles (juce::File::findFilesAndDirectories) > 0)
+        return juce::Result::fail ("A folder called \"" + legal + "\" already exists there.");
+
+    if (auto r = folder.createDirectory(); r.failed())
+        return r;
+
+    auto s = std::make_unique<Session> (sampleRate > 0 ? sampleRate : defaultSampleRate);
+    s->getAudioFolder().createDirectory();
+
+    if (auto r = s->saveAs (folder.getChildFile (legal + Session::fileExtension)); r.failed())
+        return r;
+
+    attachSession (std::move (s));
+    return juce::Result::ok();
+}
+
+juce::Result Workspace::openSession (const juce::File& file)
+{
+    juce::String error;
+    auto s = Session::load (file, error);
+    if (s == nullptr)
+        return juce::Result::fail (error);
+
+    attachSession (std::move (s));
+    return juce::Result::ok();
+}
+
+juce::Result Workspace::saveSession()
+{
+    if (! sessionHasFile())
+        return ensureSessionHasFile();
+
+    auto r = session->save();
+    if (r.wasOk())
+        getAutosaveFileFor (session->getFile()).deleteFile();
+    return r;
+}
+
+juce::Result Workspace::saveSessionAs (const juce::File& newFile)
+{
+    auto target = newFile.withFileExtension (Session::fileExtension);
+    const auto newFolder = target.getParentDirectory();
+
+    if (sessionHasFile() && newFolder != session->getProjectFolder())
+    {
+        // Copy every referenced audio file into the new project and repoint the sources.
+        auto newAudio = newFolder.getChildFile ("Audio");
+        if (auto r = newAudio.createDirectory(); r.failed())
+            return r;
+
+        for (auto src : session->getSourcesTree())
+        {
+            const auto oldFile = session->resolvePath (src[ids::file].toString());
+            if (! oldFile.existsAsFile())
+                continue;
+
+            auto copy = newAudio.getChildFile (oldFile.getFileName());
+            if (! copy.existsAsFile() && ! oldFile.copyFileTo (copy))
+                return juce::Result::fail ("Couldn't copy " + oldFile.getFullPathName());
+
+            src.setProperty (ids::file, "Audio/" + copy.getFileName(), nullptr);
+        }
+    }
+
+    auto r = session->saveAs (target);
+    if (r.wasOk())
+    {
+        session->getAudioFolder().createDirectory();
+        sources->setSession (session.get()); // paths may have changed
+        waveforms->setSession (session.get());
+        engine->setSession (nullptr, nullptr);
+        engine->setSession (session.get(), editOps.get());
+        sendChangeMessage();
+    }
+    return r;
+}
+
+juce::File Workspace::getDefaultProjectsFolder()
+{
+    return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Fermata Projects");
+}
+
+juce::File Workspace::getAutosaveFileFor (const juce::File& sessionFile)
+{
+    return sessionFile.getSiblingFile (sessionFile.getFileName() + ".autosave");
+}
+
+juce::Result Workspace::ensureSessionHasFile()
+{
+    if (sessionHasFile())
+        return juce::Result::ok();
+
+    const auto name = "Session " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H%M");
+    auto folder = getDefaultProjectsFolder().getNonexistentChildFile (name, {}, false);
+    if (auto r = folder.createDirectory(); r.failed())
+        return r;
+
+    auto r = session->saveAs (folder.getChildFile (folder.getFileName() + Session::fileExtension));
+    if (r.wasOk())
+    {
+        session->getAudioFolder().createDirectory();
+        sendChangeMessage();
+    }
+    return r;
+}
+
+void Workspace::timerCallback()
+{
+    if (sessionHasFile() && session->hasUnsavedChanges())
+    {
+        if (auto xml = session->getState().createXml())
+            xml->writeTo (getAutosaveFileFor (session->getFile()));
+    }
+}
+
+//==============================================================================
+juce::Result Workspace::startRecording()
+{
+    if (auto r = ensureSessionHasFile(); r.failed())
+        return r;
+
+    return engine->record();
+}
+
+void Workspace::importFiles (const juce::Array<juce::File>& files, Uid track, SampleTime position,
+                             std::function<void (juce::Result)> done)
+{
+    if (auto r = ensureSessionHasFile(); r.failed())
+    {
+        if (done)
+            done (r);
+        return;
+    }
+
+    const auto audioFolder = session->getAudioFolder();
+    const auto rate = session->getSampleRate();
+    auto results = std::make_shared<std::vector<std::pair<juce::File, SourceData>>>();
+    auto* sessionAtStart = session.get();
+
+    jobs.run ("Importing " + juce::String (files.size()) + (files.size() == 1 ? " file" : " files"),
+              [files, audioFolder, rate, results, this] (Job& job) -> juce::Result
+              {
+                  for (int i = 0; i < files.size(); ++i)
+                  {
+                      SourceData data;
+                      std::atomic<float> fileProgress { 0.0f };
+                      auto r = importAudioFile (files[i], audioFolder, rate, formatManager, data, &fileProgress, &job.cancelRequested);
+                      if (r.failed())
+                          return r;
+                      results->emplace_back (files[i], data);
+                      job.progress = static_cast<float> (i + 1) / static_cast<float> (files.size());
+                  }
+                  return juce::Result::ok();
+              },
+              [this, results, track, position, done, sessionAtStart] (juce::Result r)
+              {
+                  if (session.get() != sessionAtStart)
+                      return; // the session was closed meanwhile
+
+                  if (! results->empty())
+                  {
+                      EditOps::Gesture gesture (*editOps, "Import Audio");
+                      auto at = position;
+
+                      for (auto& [file, data] : *results)
+                      {
+                          data.file = session->makeRelativePath (juce::File (data.file));
+                          const auto sourceUid = editOps->addSource (data);
+
+                          auto targetTrack = track;
+                          if (targetTrack == 0)
+                              targetTrack = editOps->addTrack (data.name, juce::jlimit (1, 2, data.numChannels), 0);
+
+                          ClipData clip;
+                          clip.source = sourceUid;
+                          clip.start = track == 0 ? position : at;
+                          clip.length = data.length;
+                          clip.name = data.name;
+                          editOps->addClip (targetTrack, clip);
+                          at += data.length;
+                      }
+                  }
+
+                  if (done)
+                      done (r);
+              });
+}
+
+std::shared_ptr<Job> Workspace::exportMix (const ExportSettings& exportSettings,
+                                           std::function<void (juce::Result, ExportReport)> done)
+{
+    TrackRuntimeRegistry exportRuntimes; // export never touches the live meters
+    std::shared_ptr<const RenderGraph> graph (buildRenderGraph (*session, *sources, exportRuntimes).release());
+    auto report = std::make_shared<ExportReport>();
+
+    return jobs.run ("Exporting " + exportSettings.file.getFileName(),
+                     [graph, exportSettings, report] (Job& job)
+                     {
+                         return fermata::exportMix (*graph, exportSettings, report.get(), &job.progress, &job.cancelRequested);
+                     },
+                     [done, report] (juce::Result r)
+                     {
+                         if (done)
+                             done (r, *report);
+                     });
+}
+
+} // namespace fermata
