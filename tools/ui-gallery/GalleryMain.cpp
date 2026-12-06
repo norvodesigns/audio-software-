@@ -1,0 +1,136 @@
+/*  Fermata UI gallery.
+
+    Runs the real UI shell against a synthetic session so the interface can be developed,
+    reviewed and screenshotted without the engine or an audio device.
+
+      FermataUIGallery                     open the window
+      FermataUIGallery --snapshot <dir>    write one PNG per workspace (2x) and quit
+      FermataUIGallery --test              run the UI unit tests and quit (exit code 1 on failure)
+*/
+
+#include "DemoModel.h"
+#include "Shell/MainShell.h"
+#include "Components/LevelMeter.h"
+
+namespace fermata::gallery
+{
+
+class GalleryWindow : public juce::DocumentWindow, private juce::Timer
+{
+public:
+    GalleryWindow()
+        : juce::DocumentWindow ("Fermata UI Gallery", ui::palette::ground, juce::DocumentWindow::allButtons)
+    {
+        setUsingNativeTitleBar (true);
+        setContentNonOwned (&shell, true);
+        setResizable (true, true);
+        setResizeLimits (1200, 760, 4000, 3000);
+        centreWithSize (1440, 900);
+        setVisible (true);
+        startTimerHz (30);
+    }
+
+    void closeButtonPressed() override { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }
+
+private:
+    void timerCallback() override { model.advance (1.0 / 30.0); }
+
+    DemoModel model;
+    ui::MainShell shell { model };
+};
+
+static int writeSnapshots (const juce::File& dir)
+{
+    if (! dir.createDirectory())
+        return 1;
+
+    DemoModel model;
+    ui::MainShell shell (model);
+    shell.setSize (1440, 900);
+
+    const char* names[] = { "record", "comp", "edit", "pitch", "mix" };
+
+    for (int w = 0; w < 5; ++w)
+    {
+        shell.setWorkspace (w);
+        shell.refreshAll();
+
+        // Two seconds of simulated time so meters settle with realistic holds and RMS
+        for (int frame = 0; frame < 120; ++frame)
+        {
+            model.advance (1.0 / 60.0);
+            ui::LevelMeter::pollAllIn (shell, 1.0 / 60.0);
+        }
+
+        shell.refreshAll();
+
+        const auto image = shell.createComponentSnapshot (shell.getLocalBounds(), true, 2.0f);
+        const auto file = dir.getChildFile (juce::String ("fermata-") + names[w] + ".png");
+        file.deleteFile();
+        juce::FileOutputStream out (file);
+        juce::PNGImageFormat png;
+
+        if (! out.openedOk() || ! png.writeImageToStream (image, out))
+            return 1;
+
+        std::cout << "wrote " << file.getFullPathName() << std::endl;
+    }
+
+    return 0;
+}
+
+static int runTests()
+{
+    juce::UnitTestRunner runner;
+    runner.setAssertOnFailure (false);
+    runner.runTestsInCategory ("Fermata UI");
+
+    int failures = 0;
+
+    for (int i = 0; i < runner.getNumResults(); ++i)
+        failures += runner.getResult (i)->failures;
+
+    std::cout << (failures == 0 ? "All UI tests passed" : "UI tests FAILED") << std::endl;
+    return failures == 0 ? 0 : 1;
+}
+
+class GalleryApplication : public juce::JUCEApplication
+{
+public:
+    const juce::String getApplicationName() override    { return "Fermata UI Gallery"; }
+    const juce::String getApplicationVersion() override { return "0.1.0"; }
+    bool moreThanOneInstanceAllowed() override          { return true; }
+
+    void initialise (const juce::String& commandLine) override
+    {
+        auto args = juce::StringArray::fromTokens (commandLine, true);
+        args.removeEmptyStrings();
+
+        if (args.contains ("--test"))
+        {
+            setApplicationReturnValue (runTests());
+            quit();
+            return;
+        }
+
+        if (const auto i = args.indexOf ("--snapshot"); i >= 0)
+        {
+            const auto dir = args[i + 1].isNotEmpty() ? juce::File::getCurrentWorkingDirectory().getChildFile (args[i + 1].unquoted())
+                                                      : juce::File::getCurrentWorkingDirectory().getChildFile ("snapshots");
+            setApplicationReturnValue (writeSnapshots (dir));
+            quit();
+            return;
+        }
+
+        window = std::make_unique<GalleryWindow>();
+    }
+
+    void shutdown() override { window.reset(); }
+
+private:
+    std::unique_ptr<GalleryWindow> window;
+};
+
+} // namespace fermata::gallery
+
+START_JUCE_APPLICATION (fermata::gallery::GalleryApplication)

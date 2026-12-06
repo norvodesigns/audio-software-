@@ -1,0 +1,144 @@
+name: Build and test
+
+on:
+  push:
+    branches: [main, "claude/**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUILD_TYPE: Release
+  ASIO_SDK_URL: https://download.steinberg.net/sdk_downloads/ASIO-SDK_2.3.4_2025-10-15.zip
+  ASIO_SDK_SHA256: d5ebf0c20dd2c5f43771fd0c1418f4b361bf52434ee670097cfa6b3a335e2eca
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS (universal)
+            os: macos-15
+          - name: Windows (x64)
+            os: windows-2022
+          - name: Linux (tests)
+            os: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libasound2-dev libfreetype-dev libfontconfig1-dev \
+            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxcomposite-dev libxext-dev \
+            libxi-dev libxrender-dev libgl-dev libegl-dev libcurl4-openssl-dev
+
+      - name: Install Ninja (macOS)
+        if: runner.os == 'macOS'
+        run: brew list ninja >/dev/null 2>&1 || brew install ninja
+
+      - name: Fetch ASIO SDK (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri $env:ASIO_SDK_URL -OutFile asiosdk.zip
+          $hash = (Get-FileHash asiosdk.zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:ASIO_SDK_SHA256) { throw "ASIO SDK checksum mismatch: $hash" }
+          Expand-Archive asiosdk.zip -DestinationPath "${{ runner.temp }}/asio"
+          "ASIO_ARG=-DFERMATA_ASIO_SDK_DIR=${{ runner.temp }}/asio/ASIOSDK" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Cache dependencies
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: deps-${{ runner.os }}-${{ hashFiles('cmake/Dependencies.cmake') }}
+
+      - name: Configure
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cmake -S . -B build -G "Visual Studio 17 2022" -A x64 $ASIO_ARG
+          else
+            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=$BUILD_TYPE
+          fi
+
+      - name: Build
+        run: cmake --build build --config ${{ env.BUILD_TYPE }} --parallel
+
+      - name: Test
+        run: ctest --test-dir build -C ${{ env.BUILD_TYPE }} --output-on-failure --timeout 300
+
+      - name: Version
+        shell: bash
+        run: |
+          VERSION=$(sed -nE 's/^project\(Fermata VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then VERSION="${GITHUB_REF#refs/tags/v}"; fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        env:
+          # Optional: without these the app is ad-hoc signed (see packaging/macos/package.sh).
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          APP=$(find build -name "Fermata.app" -type d -path "*Fermata_artefacts*" | head -1)
+          packaging/macos/package.sh "$APP" "$VERSION" dist
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Recurse -Path build -Filter Fermata.exe | Where-Object { $_.FullName -like "*Fermata_artefacts*" } | Select-Object -First 1
+          New-Item -ItemType Directory -Force -Path package, dist | Out-Null
+          Copy-Item $exe.FullName package/
+          Compress-Archive -Path package/* -DestinationPath "dist/Fermata-$env:VERSION-Windows.zip"
+
+      - name: Upload app
+        if: runner.os != 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Fermata-${{ runner.os }}
+          path: dist/*
+          retention-days: 30
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -l dist
+          cat > notes.md <<'NOTES'
+          **Mac**: open the .dmg and drag Fermata to Applications. If macOS says it can't check the app for malicious software, open System Settings > Privacy & Security, scroll down and click **Open Anyway** (only needed for builds that aren't notarized).
+
+          **Windows**: unzip and run Fermata.exe. ASIO drivers (Focusrite Scarlett) are supported; Windows may show a SmartScreen prompt for unsigned builds ("More info" > "Run anyway").
+          NOTES
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "Fermata ${TAG#v}" --notes-file notes.md --prerelease
