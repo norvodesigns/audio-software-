@@ -74,11 +74,15 @@ void PracticeService::setReferenceHz (double hz)
 
 juce::File PracticeService::getReportFile (Uid source) const
 {
-    if (session == nullptr || session->getPracticeFolder() == juce::File())
+    // Reports are filed per score, so importing a different score never shows stale reports.
+    const auto scoreFile = getScoreFile();
+    if (session == nullptr || session->getPracticeFolder() == juce::File() || scoreFile == juce::File())
         return {};
     const auto src = SourceData::fromTree (session->findSource (source));
     const auto stem = juce::File::createLegalFileName (juce::File::createFileWithoutCheckingPath (src.file).getFileNameWithoutExtension());
-    return session->getPracticeFolder().getChildFile (stem + "-" + juce::String (source) + ".json");
+    return session->getPracticeFolder()
+               .getChildFile (juce::File::createLegalFileName (scoreFile.getFileNameWithoutExtension()))
+               .getChildFile (stem + "-" + juce::String (source) + ".json");
 }
 
 juce::File PracticeService::getHistoryFile() const
@@ -166,13 +170,28 @@ std::shared_ptr<const practicecore::Score> PracticeService::getScore()
     return score;
 }
 
-std::shared_ptr<const practicecore::PracticeReport> PracticeService::getReport (Uid source) const
+std::shared_ptr<const practicecore::PracticeReport> PracticeService::getReport (Uid source)
 {
-    auto it = reports.find (source);
-    return it != reports.end() ? it->second : nullptr;
+    if (auto it = reports.find (source); it != reports.end())
+        return it->second;
+
+    if (isAnalysing (source))
+        return nullptr;
+
+    // Saved by an earlier session. A file this version can't read means re-analysing.
+    const auto file = getReportFile (source);
+    if (file == juce::File() || ! file.existsAsFile())
+        return nullptr;
+
+    auto report = std::make_shared<practicecore::PracticeReport>();
+    if (! practicecore::reportFromJson (file.loadFileAsString().toStdString(), *report))
+        return nullptr;
+
+    reports[source] = report;
+    return report;
 }
 
-std::vector<practicecore::PitchSuggestion> PracticeService::getPitchSuggestions (Uid source) const
+std::vector<practicecore::PitchSuggestion> PracticeService::getPitchSuggestions (Uid source)
 {
     if (auto report = getReport (source))
         return practicecore::pitchSuggestions (*report);

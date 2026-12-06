@@ -27,7 +27,7 @@ namespace fermata
     - analyseTake() aligns a take with the score and judges each note's intonation against the
       reference A (getReferenceHz(), 441 Hz unless changed). It reuses the take's pitch analysis
       when the Pitch page already made one. The report is kept in memory, written to
-      <Project>/Practice/<take>-<uid>.json, and a summary line is appended to
+      <Project>/Practice/<score>/<take>-<uid>.json (read back after reopening), and a summary line is appended to
       <Project>/Practice/history.jsonl.
     - getPitchSuggestions() gives the per-note arrows for the Pitch page.
 
@@ -74,11 +74,12 @@ public:
     /** The parsed score (loaded on first use). nullptr if there is none or it can't be read. */
     std::shared_ptr<const practicecore::Score> getScore();
 
-    /** The latest report for a take analysed in this session (nullptr if none). */
-    std::shared_ptr<const practicecore::PracticeReport> getReport (Uid source) const;
+    /** The latest report for a take: from this session's analysis, or read back from the saved
+        JSON after the project is reopened. nullptr if the take hasn't been analysed. */
+    std::shared_ptr<const practicecore::PracticeReport> getReport (Uid source);
 
     /** Per-note intonation arrows for the Pitch page. */
-    std::vector<practicecore::PitchSuggestion> getPitchSuggestions (Uid source) const;
+    std::vector<practicecore::PitchSuggestion> getPitchSuggestions (Uid source);
    #endif
 
 private:

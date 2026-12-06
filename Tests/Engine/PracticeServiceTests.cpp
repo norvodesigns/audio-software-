@@ -144,7 +144,7 @@ TEST_CASE ("Practice: import a score, analyse a take, find the sharp note", "[pr
 
     // Saved inside the project, with a history line per analysis.
     CHECK (practice.getReportFile (source).existsAsFile());
-    CHECK (practice.getReportFile (source).getParentDirectory() == session.getPracticeFolder());
+    CHECK (practice.getReportFile (source).getParentDirectory().getParentDirectory() == session.getPracticeFolder());
     juce::StringArray history;
     practice.getHistoryFile().readLines (history);
     history.removeEmptyStrings();
@@ -156,6 +156,22 @@ TEST_CASE ("Practice: import a score, analyse a take, find the sharp note", "[pr
     REQUIRE (ws.openSession (session.getFile()).wasOk());
     CHECK (ws.getPractice().getReferenceHz() == 442.0);
     CHECK (ws.getPractice().getScore() != nullptr);
+
+    // The saved report is read back, so the arrows are there without re-analysing.
+    auto reloaded = ws.getPractice().getReport (source);
+    REQUIRE (reloaded != nullptr);
+    CHECK (reloaded->notes.size() == report->notes.size());
+    bool reloadedArrow = false;
+    for (auto& s : ws.getPractice().getPitchSuggestions (source))
+        if (s.scoreNote == 2)
+            reloadedArrow = s.direction == 1;
+    CHECK (reloadedArrow);
+
+    // A different score doesn't pick up reports made against the old one.
+    auto other = inbox.getChildFile ("Other.musicxml");
+    other.replaceWithText (scaleXml);
+    REQUIRE (ws.getPractice().importScore (other).wasOk());
+    CHECK (ws.getPractice().getReport (source) == nullptr);
 }
 
 #endif
