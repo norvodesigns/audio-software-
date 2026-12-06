@@ -24,6 +24,9 @@ struct AnalysisSettings {
     bool harmonicRefinement = true;
     /// Move stretches tracked one or two octaves too low (odd harmonics missing) up to the played note.
     bool subOctaveCheck = true;
+    /// Detect double stops (a second note's partials in the spectrum). Their notes carry the second
+    /// pitch and are left uncorrected unless the user sets a target.
+    bool detectDoubleStops = true;
     double absoluteSilenceDb = -75.0;
 
     // --- Note segmentation ---

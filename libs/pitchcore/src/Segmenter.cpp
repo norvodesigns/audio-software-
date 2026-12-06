@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numeric>
 
 namespace pitchcore::detail {
@@ -77,6 +78,24 @@ void centreCurve(const Analysis& A, const AnalysisSettings& S, const std::vector
 
     const auto ext = findExtrema(ps, a, b, 3.0);
     if (ext.size() < 4) return;
+    // A trill alternates between two held pitches with quick finger changes; vibrato is a smooth,
+    // roughly sinusoidal oscillation. Compare the steepest slope of each half cycle with that of a
+    // sinusoid of the same extent and duration (pi/2 * extent / duration).
+    auto isTrill = [&](const std::vector<double>& sm, const std::vector<Extremum>& ex, size_t from, size_t to) {
+        std::vector<double> ratios;
+        for (size_t j = from; j < to; ++j) {
+            const int f0 = ex[j].frame, f1 = ex[j + 1].frame;
+            const double extent = std::abs(ex[j + 1].value - ex[j].value);
+            if (f1 - f0 < 2 || extent < 1.0) continue;
+            double steepest = 0.0;
+            for (int f = f0 + 1; f < f1; ++f)
+                steepest = std::max(steepest, 0.5 * std::abs(sm[static_cast<size_t>(f + 1)] - sm[static_cast<size_t>(f - 1)]));
+            ratios.push_back(steepest * (f1 - f0) / extent);
+        }
+        if (ratios.size() < 3) return false;
+        std::nth_element(ratios.begin(), ratios.begin() + static_cast<long>(ratios.size() / 2), ratios.end());
+        return ratios[ratios.size() / 2] > 2.2;  // sinusoid: 1.57
+    };
     const double minHalf = 0.5 / S.maxVibratoRateHz, maxHalf = 0.5 / S.minVibratoRateHz;
     auto validPair = [&](size_t k) {
         const double dt = (ext[k + 1].frame - ext[k].frame) * hopSec;
@@ -97,6 +116,10 @@ void centreCurve(const Analysis& A, const AnalysisSettings& S, const std::vector
         size_t e = k;  // chain covers extrema k .. e+1
         while (e + 1 < ext.size() && validPair(e) && (e == k || continues(e))) ++e;
         // extrema k .. e are connected by valid half cycles (e - k half cycles)
+        if (e - k >= 3 && isTrill(ps, ext, k, e)) {
+            k = e;  // a trill: keep its notes (the 5-frame average stays sharp)
+            continue;
+        }
         if (e - k >= 3) {
             std::vector<std::pair<int, double>> pts;
             for (size_t j = k + 1; j + 1 <= e; ++j) {
@@ -281,6 +304,30 @@ void computeNoteStats(const Analysis& A, const AnalysisSettings& S, Note& note) 
     note.vibratoDepthCents = m.vibratoDepthCents;
     note.driftCents = m.driftCents;
     note.correctable = note.confidence >= S.minCorrectableConfidence && aper < 0.4;
+
+    // Double stop: most of the note's inner frames show the same second pitch.
+    note.secondCents = std::numeric_limits<double>::quiet_NaN();
+    if (A.secondCents.size() == A.frames.size()) {
+        const int edge = (b - a) > 4 * framesFor(A, 0.04) ? framesFor(A, 0.04) : 0;
+        std::vector<double> second;
+        int voiced = 0;
+        for (int f = a + edge; f < b - edge; ++f) {
+            if (!A.frames[static_cast<size_t>(f)].voiced()) continue;
+            ++voiced;
+            const float c2 = A.secondCents[static_cast<size_t>(f)];
+            if (!std::isnan(c2)) second.push_back(c2);
+        }
+        if (voiced >= 4 && second.size() * 2 >= static_cast<size_t>(voiced)) {
+            const double med = median(second);
+            size_t agree = 0;
+            for (double c2 : second)
+                if (std::abs(c2 - med) <= 70.0) ++agree;
+            if (agree * 5 >= second.size() * 3) {
+                note.secondCents = med;
+                note.correctable = false;
+            }
+        }
+    }
 }
 
 void segmentNotes(Analysis& A, const AnalysisSettings& S) {
@@ -385,6 +432,7 @@ void segmentNotes(Analysis& A, const AnalysisSettings& S) {
             edges.push_back(b);
             const int w = framesFor(A, 0.12);
             const int localW = framesFor(A, 0.02);
+            const int attackW = framesFor(A, 0.03);
             for (size_t e = 0; e + 1 < edges.size(); ++e) {
                 const int s0 = edges[e], s1 = edges[e + 1];
                 all.push_back(s0);
@@ -405,10 +453,16 @@ void segmentNotes(Analysis& A, const AnalysisSettings& S) {
                         vpAround = std::max(vpAround, A.frames[static_cast<size_t>(k)].voicedProb);
                         apAround = std::min(apAround, A.frames[static_cast<size_t>(k)].aperiodicity);
                     }
+                    // A new stroke also attacks quickly: the level climbs back within ~30 ms, where a
+                    // vibrato-driven level swing takes a good part of a vibrato cycle (measured on
+                    // Telmanyi and Garner recordings against score-aligned repeated notes).
+                    float rise = ri;
+                    for (int k = i + 1; k <= std::min(s1 - 1, i + attackW); ++k) rise = std::max(rise, A.frames[static_cast<size_t>(k)].rmsDb);
+                    rise -= ri;
                     const auto& fi = A.frames[static_cast<size_t>(i)];
                     const float depth = std::min(before - ri, after - ri);
-                    const bool disturbed = fi.voicedProb < 0.5f * vpAround || fi.aperiodicity > apAround + 0.12f ||
-                                           depth >= 2.0 * S.rearticulationDipDb;
+                    const bool disturbed = fi.voicedProb < 0.6f * vpAround || fi.aperiodicity > apAround + 0.08f ||
+                                           rise >= S.rearticulationDipDb || depth >= 2.0 * S.rearticulationDipDb;
                     if (depth >= S.rearticulationDipDb && disturbed && i - last >= minNote) {
                         all.push_back(i);
                         last = i;

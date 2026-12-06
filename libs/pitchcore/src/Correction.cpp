@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "Segmenter.h"
 
@@ -22,10 +23,64 @@ int framesForMs(const Analysis& a, double ms) {
 
 struct NoteSpan {
     int first, last;  // frames [first, last)
+    double centre;    // note centre (cents)
 };
 
-// Fill a per-frame parameter track: constant per note, interpolated through rests and across legato
-// boundaries. `neutral` is the value used where no note is active.
+constexpr double kFollowMinInterval = 25.0;  // cents: smaller steps (repeated notes) cross-fade in time
+constexpr double kFollowDeadZone = 0.15;     // fraction of the interval at each end treated as "still on the note"
+constexpr double kLegatoMaxGapMs = 60.0;
+constexpr double kRepeatHalfFadeMs = 10.0;
+
+// Weight (0 = left note, 1 = right note) of every frame in [from, to) between two connected notes.
+// For a real interval it follows the played transition on the vibrato-free centre curve: the
+// correction changes exactly while the pitch itself moves from one note to the next (finger
+// change, slide, shift), so an edit never leaks into the stable part of a neighbour and never
+// adds a scoop where the player held the pitch. Repeated notes (no interval) cross-fade over a
+// short time centred on the re-articulation.
+std::vector<double> joinWeights(const Analysis& A, const NoteSpan& l, const NoteSpan& r, int from, int to, int halfCrossfade) {
+    const int n = std::max(0, to - from);
+    std::vector<double> w(static_cast<size_t>(n), 0.0);
+    if (n == 0) return w;
+    const double interval = r.centre - l.centre;
+    if (!(std::abs(interval) >= kFollowMinInterval)) {
+        const double mid = 0.5 * (l.last + r.first) - 0.5;
+        for (int i = 0; i < n; ++i) {
+            const double x = (from + i - (mid - halfCrossfade)) / (2.0 * halfCrossfade);
+            w[static_cast<size_t>(i)] = smoothStep(x);
+        }
+        return w;
+    }
+    std::vector<double> p(static_cast<size_t>(n), std::numeric_limits<double>::quiet_NaN());
+    for (int i = 0; i < n; ++i) {
+        const size_t f = static_cast<size_t>(from + i);
+        if (f >= A.centerCents.size()) continue;
+        const double c = A.centerCents[f];
+        if (std::isnan(c)) continue;
+        const double prog = (c - l.centre) / interval;
+        p[static_cast<size_t>(i)] = std::clamp((prog - kFollowDeadZone) / (1.0 - 2.0 * kFollowDeadZone), 0.0, 1.0);
+    }
+    // Unvoiced frames (a gap, a noisy bow change): interpolate in time; before the first known
+    // value the left note holds, after the last one the right note holds.
+    int prev = -1;
+    for (int i = 0; i <= n; ++i) {
+        if (i < n && std::isnan(p[static_cast<size_t>(i)])) continue;
+        const double a = prev >= 0 ? p[static_cast<size_t>(prev)] : 0.0;
+        const double b = i < n ? p[static_cast<size_t>(i)] : 1.0;
+        for (int k = prev + 1; k < i; ++k) p[static_cast<size_t>(k)] = a + (b - a) * (k - prev) / static_cast<double>(i - prev);
+        prev = i;
+    }
+    // Monotone: average of the running maximum from the left and the running minimum from the right.
+    std::vector<double> up(static_cast<size_t>(n)), down(static_cast<size_t>(n));
+    double m = 0.0;
+    for (int i = 0; i < n; ++i) up[static_cast<size_t>(i)] = m = std::max(m, p[static_cast<size_t>(i)]);
+    m = 1.0;
+    for (int i = n - 1; i >= 0; --i) down[static_cast<size_t>(i)] = m = std::min(m, p[static_cast<size_t>(i)]);
+    for (int i = 0; i < n; ++i) w[static_cast<size_t>(i)] = smoothStep(0.5 * (up[static_cast<size_t>(i)] + down[static_cast<size_t>(i)]));
+    return w;
+}
+
+// Fill a per-frame parameter track: constant per note, following the played transition across
+// legato boundaries and fading through rests. `neutral` is the value used where no note is active.
 std::vector<double> buildTrack(const Analysis& A, const CorrectionSettings& S, const std::vector<NoteSpan>& spans,
                                const std::vector<double>& values, double neutral) {
     const int T = static_cast<int>(A.frames.size());
@@ -38,7 +93,9 @@ std::vector<double> buildTrack(const Analysis& A, const CorrectionSettings& S, c
     const int hold = framesForMs(A, S.releaseHoldMs);
     const int rel = std::max(1, framesForMs(A, S.releaseRampMs));
     const int att = std::max(1, framesForMs(A, S.attackRampMs));
-    const int trans = framesForMs(A, S.transitionMs);
+    const int legatoGap = std::max(framesForMs(A, S.transitionMs), framesForMs(A, kLegatoMaxGapMs));
+    // Same-pitch re-articulations cross-fade inside the bow change itself, where the level is lowest.
+    const int halfCrossfade = std::max(1, framesForMs(A, std::min(0.5 * S.transitionMs, kRepeatHalfFadeMs)));
 
     // Leading rest: fade in before the first note.
     {
@@ -53,17 +110,16 @@ std::vector<double> buildTrack(const Analysis& A, const CorrectionSettings& S, c
         const bool hasRight = i + 1 < spans.size();
         const double R = hasRight ? values[i + 1] : neutral;
         const int len = g1 - g0;
-        if (hasRight && len <= trans) {
-            // Legato: cross-fade over the transition time, centred on the boundary, never eating more
-            // than half of either note.
-            const int lenL = spans[i].last - spans[i].first, lenR = spans[i + 1].last - spans[i + 1].first;
-            const int halfW = std::max(len / 2 + 1, std::min({trans / 2, lenL / 2 + len / 2, lenR / 2 + len / 2}));
-            const double mid = 0.5 * (g0 + g1) - 0.5;
-            const int from = static_cast<int>(std::floor(mid - halfW)), to = static_cast<int>(std::ceil(mid + halfW));
-            for (int f = std::max(0, from); f <= std::min(T - 1, to); ++f) {
-                const double x = (f - (mid - halfW)) / (2.0 * halfW);
-                track[static_cast<size_t>(f)] = L + (R - L) * smoothStep(x);
+        if (hasRight && len <= legatoGap) {
+            // Connected notes: from the middle of this note to the middle of the next.
+            const int from = (spans[i].first + spans[i].last) / 2;
+            const int to = std::min(T, (spans[i + 1].first + spans[i + 1].last) / 2);
+            if (L == R) {
+                for (int f = from; f < to; ++f) track[static_cast<size_t>(f)] = L;
+                continue;
             }
+            const auto w = joinWeights(A, spans[i], spans[i + 1], from, to, halfCrossfade);
+            for (int f = from; f < to; ++f) track[static_cast<size_t>(f)] = L + (R - L) * w[static_cast<size_t>(f - from)];
         } else if (hasRight && len <= hold + rel + att) {
             for (int f = g0; f < g1; ++f)
                 track[static_cast<size_t>(f)] = L + (R - L) * smoothStep((f - g0 + 1.0) / (len + 1.0));
@@ -173,7 +229,7 @@ CorrectionCurve buildCorrectionCurve(const Analysis& A, const PitchEdit& E, cons
         detail::framesOf(A, n.start, n.end, f0, f1);
         if (!spans.empty()) f0 = std::max(f0, spans.back().last);
         if (f1 <= f0) continue;
-        spans.push_back({f0, f1});
+        spans.push_back({f0, f1, n.centerCents});
         base.push_back(r.centerShiftCents);
         vib.push_back(r.vibratoScale);
         drift.push_back(r.driftCorrection);

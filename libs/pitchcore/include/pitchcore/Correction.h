@@ -19,7 +19,9 @@ struct CorrectionSettings {
     double vibratoScale = 1.0;    ///< 0..2: 1 keeps the player's vibrato exactly, 0 removes it.
     double driftCorrection = 0.0; ///< 0..1: 0 keeps slow pitch drift within a note, 1 flattens it.
     double toleranceCents = 0.0;  ///< Notes already within this distance of the target are left alone.
-    double transitionMs = 40.0;   ///< Smoothing of the correction between legato notes.
+    /// Legato joins: notes closer than max(this, 60 ms) are connected, and the correction follows the
+    /// played pitch from one to the next; repeated notes cross-fade over min(this, 20 ms).
+    double transitionMs = 40.0;
     double releaseHoldMs = 80.0;  ///< Keep a note's correction this long into its release / reverb tail.
     double releaseRampMs = 60.0;  ///< Then fade the correction out over this time.
     double attackRampMs = 15.0;   ///< Fade the correction in over this time before a note after a rest.

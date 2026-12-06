@@ -143,20 +143,35 @@ TEST_CASE("Vibrato depth and drift can be scaled independently of the centre", "
     REQUIRE(corrExtent < 0.62 * origExtent);
 }
 
-TEST_CASE("Legato transitions are smoothed, rests fade the correction out", "[correction]") {
+TEST_CASE("Legato transitions follow the played pitch change, rests fade the correction out", "[correction]") {
     const auto f = outOfTune();
+    REQUIRE(f.a.notes.size() == 4);
     PitchEdit edit = equalTemperedEdit();
     edit.settings.transitionMs = 40.0;
     const auto curve = buildCorrectionCurve(f.a, edit);
-    // Steepest frame-to-frame change of the shift is bounded by a raised cosine over the transition.
-    double maxStep = 0.0;
-    for (size_t t = 1; t < curve.shiftCents.size(); ++t)
-        maxStep = std::max(maxStep, static_cast<double>(std::abs(curve.shiftCents[t] - curve.shiftCents[t - 1])));
-    double maxJump = 0.0;
-    for (size_t i = 0; i + 1 < curve.notes.size(); ++i)
-        maxJump = std::max(maxJump, std::abs(curve.notes[i + 1].centerShiftCents - curve.notes[i].centerShiftCents));
-    const double frames = 0.040 * f.a.sampleRate / f.a.hopSize;
-    REQUIRE(maxStep <= maxJump * 3.1416 / 2.0 / frames * 1.6 + 0.5);
+    // The stable part of every note carries exactly that note's shift: nothing leaks from a neighbour.
+    for (size_t i = 0; i < 4; ++i) {
+        INFO("note " << i);
+        for (int t : noteFrames(f.a, f.a.notes[i], 0.08))
+            REQUIRE(std::abs(curve.shiftCents[static_cast<size_t>(t)] - curve.notes[i].centerShiftCents) < 0.05);
+    }
+    // Across a legato join the shift only changes while the played (vibrato-free) pitch itself moves
+    // from one note to the next, at most in proportion to that movement.
+    for (size_t i : {size_t(0), size_t(2)}) {
+        const auto& l = f.a.notes[i];
+        const auto& r = f.a.notes[i + 1];
+        const double interval = r.centerCents - l.centerCents;
+        const double dShift = curve.notes[i + 1].centerShiftCents - curve.notes[i].centerShiftCents;
+        const size_t from = static_cast<size_t>((l.start + l.end) / 2 / f.a.hopSize);
+        const size_t to = static_cast<size_t>((r.start + r.end) / 2 / f.a.hopSize);
+        for (size_t t = from + 1; t < to; ++t) {
+            const double step = std::abs(curve.shiftCents[t] - curve.shiftCents[t - 1]);
+            const double c0 = f.a.centerCents[t - 1], c1 = f.a.centerCents[t];
+            if (std::isnan(c0) || std::isnan(c1)) continue;
+            INFO("join " << i << " frame " << t);
+            REQUIRE(step <= 2.2 * std::abs(dShift / interval) * std::abs(c1 - c0) + 0.05);
+        }
+    }
     // Well after the end of the last note the correction is zero.
     const size_t lateFrame = static_cast<size_t>((f.a.notes.back().end / f.a.sampleRate + 0.25) * f.a.sampleRate / f.a.hopSize);
     REQUIRE(lateFrame < curve.shiftCents.size());

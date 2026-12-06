@@ -22,6 +22,7 @@ add_library(pitchcore STATIC
     src/Json.cpp
     src/NoteTargets.cpp
     src/PitchTracker.cpp
+    src/Polyphony.cpp
     src/Renderer.cpp
     src/Segmenter.cpp
     src/Serialization.cpp
@@ -45,6 +46,10 @@ endif()
 if(PITCHCORE_BUILD_TOOLS)
     add_executable(pitchcore-cli tools/pitchcore_cli.cpp tools/WavFile.cpp)
     target_link_libraries(pitchcore-cli PRIVATE pitchcore::pitchcore)
+    # Listening-quality bench (synthetic scenarios + optional real recordings).
+    add_executable(pitchcore-bench tools/pitchcore_bench.cpp tools/Quality.cpp tools/WavFile.cpp tests/TestSignals.cpp)
+    target_include_directories(pitchcore-bench PRIVATE src tests tools)
+    target_link_libraries(pitchcore-bench PRIVATE pitchcore::pitchcore)
 endif()
 
 if(PITCHCORE_BUILD_TESTS)

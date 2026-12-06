@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "HarmonicRefiner.h"
+#include "Polyphony.h"
 #include "PitchTracker.h"
 #include "Segmenter.h"
 
@@ -134,6 +135,14 @@ Analysis analyze(const float* const* channels, int numChannels, SampleIndex numS
                 f = static_cast<float>(refiner.refine(mono.data(), numSamples, static_cast<SampleIndex>(t) * A.hopSize, f));
         }
     }
+    std::vector<float> secondLevel;
+    if (settings.detectDoubleStops)
+    {
+        std::vector<float> level(static_cast<size_t>(T));
+        for (int t = 0; t < T; ++t) level[static_cast<size_t>(t)] = A.frames[static_cast<size_t>(t)].rmsDb;
+        detail::detectDoubleStops(mono.data(), numSamples, sampleRate, A.hopSize, settings.minFrequencyHz,
+                                  settings.maxFrequencyHz, level, f0, A.secondCents, secondLevel);
+    }
     // Each estimate describes the signal around centre + timeOffset(period); resample the pitch
     // (in cents) back onto the frame grid so fast vibrato is not delayed for high notes.
     {
@@ -164,6 +173,10 @@ Analysis analyze(const float* const* channels, int numChannels, SampleIndex numS
     if (progress && !progress(0.95)) throw Cancelled{};
 
     detail::segmentNotes(A, settings);
+    if (settings.detectDoubleStops) {
+        detail::rejectRingingStrings(A, secondLevel, settings);
+        detail::absorbTransitionOverlaps(A, settings);
+    }
     if (progress) progress(1.0);
     return A;
 }

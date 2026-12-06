@@ -207,6 +207,11 @@ std::string toJson(const Analysis& a) {
     w.beginArray("center");
     for (size_t i = 0; i < a.frames.size(); ++i) w.valueFloat(i < a.centerCents.size() ? a.centerCents[i] : kNoPitch);
     w.endArray();
+    if (a.secondCents.size() == a.frames.size()) {
+        w.beginArray("second");
+        for (float c : a.secondCents) w.valueFloat(c);
+        w.endArray();
+    }
     w.endObject();
     w.beginArray("notes");
     for (const auto& n : a.notes) {
@@ -219,6 +224,7 @@ std::string toJson(const Analysis& a) {
         w.field("drift", n.driftCents);
         w.field("confidence", static_cast<double>(n.confidence));
         w.field("correctable", n.correctable);
+        if (n.isDoubleStop()) w.field("second", n.secondCents);
         w.endObject();
     }
     w.endArray();
@@ -256,6 +262,11 @@ bool fromJson(const std::string& json, Analysis& out, std::string* error) {
         a.frames[t].aperiodicity = asFloat(cols[3]->array[t]);
         a.centerCents[t] = asFloat(cols[4]->array[t]);
     }
+    if (const JsonValue* second = frames->find("second")) {
+        if (second->type != JsonValue::Type::Array || second->array.size() != T) return setError(error, "Frame columns differ in length");
+        a.secondCents.resize(T);
+        for (size_t t = 0; t < T; ++t) a.secondCents[t] = asFloat(second->array[t]);
+    }
     if (const JsonValue* notes = root.find("notes")) {
         for (const auto& nv : notes->array) {
             Note n;
@@ -267,6 +278,7 @@ bool fromJson(const std::string& json, Analysis& out, std::string* error) {
             n.driftCents = nv.numberOr("drift", 0);
             n.confidence = static_cast<float>(nv.numberOr("confidence", 0));
             n.correctable = nv.boolOr("correctable", true);
+            if (const JsonValue* sc = nv.find("second"); sc && sc->isNumber()) n.secondCents = sc->number;
             if (n.end < n.start) return setError(error, "Invalid note range");
             a.notes.push_back(n);
         }
@@ -277,7 +289,7 @@ bool fromJson(const std::string& json, Analysis& out, std::string* error) {
 
 std::vector<std::uint8_t> toBinary(const Analysis& a) {
     std::vector<std::uint8_t> b;
-    b.reserve(48 + a.frames.size() * 20 + a.notes.size() * 56);
+    b.reserve(52 + a.frames.size() * 24 + a.notes.size() * 64);
     b.insert(b.end(), kMagic, kMagic + 4);
     putU32(b, static_cast<std::uint32_t>(Analysis::kFormatVersion));
     putF64(b, a.sampleRate);
@@ -293,6 +305,9 @@ std::vector<std::uint8_t> toBinary(const Analysis& a) {
         putF32(b, f.aperiodicity);
         putF32(b, t < a.centerCents.size() ? a.centerCents[t] : kNoPitch);
     }
+    putU32(b, a.secondCents.size() == a.frames.size() ? 1u : 0u);
+    if (a.secondCents.size() == a.frames.size())
+        for (float c : a.secondCents) putF32(b, c);
     for (const auto& n : a.notes) {
         putU64(b, static_cast<std::uint64_t>(n.start));
         putU64(b, static_cast<std::uint64_t>(n.end));
@@ -302,6 +317,7 @@ std::vector<std::uint8_t> toBinary(const Analysis& a) {
         putF64(b, n.driftCents);
         putF32(b, n.confidence);
         putU32(b, n.correctable ? 1u : 0u);
+        putF64(b, n.secondCents);
     }
     return b;
 }
@@ -317,7 +333,8 @@ bool fromBinary(const std::uint8_t* data, std::size_t size, Analysis& out, std::
     a.hopSize = static_cast<int>(r.u32());
     const std::uint32_t T = r.u32(), numNotes = r.u32();
     if (!r.ok || a.sampleRate <= 0 || a.hopSize <= 0) return setError(error, "Invalid analysis header");
-    if (static_cast<std::uint64_t>(T) * 20u + static_cast<std::uint64_t>(numNotes) * 56u > size - r.pos)
+    const std::uint64_t noteBytes = version >= 2 ? 64u : 56u;
+    if (static_cast<std::uint64_t>(T) * 20u + static_cast<std::uint64_t>(numNotes) * noteBytes > size - r.pos)
         return setError(error, "Truncated analysis data");
     a.frames.resize(T);
     a.centerCents.resize(T);
@@ -329,6 +346,11 @@ bool fromBinary(const std::uint8_t* data, std::size_t size, Analysis& out, std::
         f.aperiodicity = r.f32();
         a.centerCents[t] = r.f32();
     }
+    if (version >= 2 && r.u32() != 0) {
+        if (static_cast<std::uint64_t>(T) * 4u > size - r.pos) return setError(error, "Truncated analysis data");
+        a.secondCents.resize(T);
+        for (std::uint32_t t = 0; t < T; ++t) a.secondCents[t] = r.f32();
+    }
     a.notes.resize(numNotes);
     for (auto& n : a.notes) {
         n.start = static_cast<SampleIndex>(r.u64());
@@ -339,6 +361,7 @@ bool fromBinary(const std::uint8_t* data, std::size_t size, Analysis& out, std::
         n.driftCents = r.f64();
         n.confidence = r.f32();
         n.correctable = r.u32() != 0;
+        if (version >= 2) n.secondCents = r.f64();
     }
     if (!r.ok) return setError(error, "Truncated analysis data");
     out = std::move(a);
