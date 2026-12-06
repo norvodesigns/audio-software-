@@ -278,6 +278,8 @@ WorkspaceShellModel::~WorkspaceShellModel()
 //==============================================================================
 void WorkspaceShellModel::attachToSession()
 {
+    selectedTake = 0;
+
     // A gesture belongs to the EditOps of the session it started in; if that session has gone,
     // its EditOps has too, so the gesture must not touch it again.
     if (gesture != nullptr)
@@ -317,6 +319,9 @@ void WorkspaceShellModel::changeListenerCallback (juce::ChangeBroadcaster* sourc
     else
     {
         lanesDirty = true;   // transport: a recording started or stopped
+
+        if (engine().isRecording())
+            selectedTake = 0;  // the inspector follows the new take
     }
 }
 
@@ -605,6 +610,10 @@ InputInfo WorkspaceShellModel::getInputInfo (int input) const
     const auto& slot = slots[(size_t) input];
     InputInfo info;
 
+    info.hasTrack = slot.track != 0;
+    info.firstChannel = slot.hardwareInput;
+    info.numChannels = slot.numChannels;
+
     if (slot.track != 0)
     {
         const auto t = TrackData::fromTree (session().findTrack (slot.track));
@@ -684,11 +693,64 @@ void WorkspaceShellModel::setInputName (int input, const juce::String& name)
         ops().setTrackName (track, trimmed);
 }
 
+juce::StringArray WorkspaceShellModel::getHardwareInputNames() const
+{
+    auto names = engine().getInputChannelNames();
+
+    for (int i = 0; i < names.size(); ++i)
+        if (names[i].trim().isEmpty())
+            names.set (i, "Input " + juce::String (i + 1));
+
+    return names;
+}
+
+void WorkspaceShellModel::addInputTrack (int firstChannel, int numChannels)
+{
+    numChannels = juce::jlimit (1, 2, numChannels);
+    const auto name = numChannels == 1 ? "Input " + juce::String (firstChannel + 1)
+                                       : "Inputs " + juce::String (firstChannel + 1) + " + " + juce::String (firstChannel + 2);
+    EditOps::Gesture g (ops(), "Add Input");
+    ops().addTrack (name, numChannels, juce::jmax (0, firstChannel));
+}
+
+void WorkspaceShellModel::setInputSource (int input, int firstChannel, int numChannels)
+{
+    EditOps::Gesture g (ops(), "Change Input");
+
+    if (const auto track = trackForInput (input, true))
+        ops().setTrackInput (track, juce::jmax (0, firstChannel), juce::jlimit (1, 2, numChannels));
+}
+
+void WorkspaceShellModel::removeInput (int input)
+{
+    if (const auto track = trackForInput (input, false))
+        ops().removeTrack (track);
+}
+
 //==============================================================================
 int WorkspaceShellModel::currentTake() const
 {
     const auto status = engine().getRecordingStatus();
-    return status.active ? status.take : juce::jmax (1, session().getLastTakeNumber());
+
+    if (status.active)
+        return status.take;
+
+    const auto last = session().getLastTakeNumber();
+    return selectedTake > 0 && selectedTake <= last ? selectedTake : juce::jmax (1, last);
+}
+
+void WorkspaceShellModel::selectTakeLane (int lane)
+{
+    ensureLanes();
+
+    if (juce::isPositiveAndBelow (lane, (int) lanes.size()) && ! lanes[(size_t) lane].live)
+        selectedTake = lanes[(size_t) lane].take;
+}
+
+void WorkspaceShellModel::addMarkerAtPlayhead()
+{
+    const auto count = (int) session().getMarkers().size();
+    ops().addMarker (MarkerKind::marker, "Marker " + juce::String (count + 1), engine().getPosition());
 }
 
 TransportState WorkspaceShellModel::getTransportState() const
@@ -987,6 +1049,7 @@ TakeLaneInfo WorkspaceShellModel::getTakeLaneInfo (int lane) const
     info.title = "Take " + juce::String (slot.take);
     info.live = slot.live;
     info.takeIndex = slot.take;
+    info.selected = slot.take == currentTake();
 
     if (slot.live)
     {

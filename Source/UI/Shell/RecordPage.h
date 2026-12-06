@@ -30,6 +30,7 @@ private:
     void timerCallback() override { refresh(); }
     void visibilityChanged() override;
     void rebuildInputs();
+    void showInputMenu (int input);
 
     ShellModel& model;
     juce::OwnedArray<InputCard> inputs;

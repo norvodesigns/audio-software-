@@ -75,6 +75,10 @@ public:
     void setInputArmed (int, bool) override;
     void setInputMonitoring (int, bool) override;
     void setInputName (int, const juce::String&) override;
+    juce::StringArray getHardwareInputNames() const override;
+    void addInputTrack (int firstChannel, int numChannels) override;
+    void setInputSource (int input, int firstChannel, int numChannels) override;
+    void removeInput (int) override;
 
     // Transport
     TransportState getTransportState() const override;
@@ -86,6 +90,8 @@ public:
     const WaveformSource* getTakeWaveform (int) const override;
     double getPlayheadFraction() const override;
     void setPlayheadFraction (double) override;
+    void selectTakeLane (int) override;
+    void addMarkerAtPlayhead() override;
     double getTimelineLengthSeconds() const override;
     std::vector<Marker> getMarkers() const override;
     juce::String getTakeNote() const override;
@@ -173,6 +179,7 @@ private:
     juce::ValueTree attachedState;
     juce::uint32 structureVersion = 1;
     juce::uint32 waveformVersion = 1;
+    int selectedTake = 0;   // 0 = follow the newest take
 
     mutable bool lanesDirty = true;
     mutable std::vector<LaneSlot> lanes;

@@ -423,3 +423,66 @@ TEST_CASE ("Clicking the timeline moves the playhead", "[ui][adapter]")
     m.setPlayheadFraction (2.0);
     CHECK (f.workspace->getEngine().getPosition() == f.seconds (180.0));
 }
+
+TEST_CASE ("Inputs can be added, rerouted and removed", "[ui][adapter]")
+{
+    Fixture f;
+    auto& m = *f.model;
+
+    m.addInputTrack (0, 1);
+    m.addInputTrack (2, 2);
+    REQUIRE (m.getNumInputs() == 2);
+    CHECK (m.getInputInfo (0).name == "Input 1");
+    CHECK (m.getInputInfo (1).name == "Inputs 3 + 4");
+    CHECK (m.getInputInfo (1).numChannels == 2);
+    CHECK (m.getInputInfo (1).firstChannel == 2);
+    CHECK (m.getInputInfo (1).hasTrack);
+
+    m.setInputSource (0, 1, 1);
+    CHECK (m.getInputInfo (0).firstChannel == 1);
+    CHECK (m.getUndoDescription() == "Change Input");
+
+    m.removeInput (1);
+    CHECK (m.getNumInputs() == 1);
+    m.undo();
+    CHECK (m.getNumInputs() == 2);
+}
+
+TEST_CASE ("The inspector follows the newest take unless one is picked", "[ui][adapter]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    const auto violin = f.ops().addTrack ("Violin", 1, 0);
+    f.addTake (violin, 0.0, 10.0);
+    f.addTake (violin, 0.0, 20.0, 2);
+
+    CHECK (m.getTransportState().currentTakeNumber == 2);
+    CHECK (m.getTakeLaneInfo (0).selected);
+    CHECK_FALSE (m.getTakeLaneInfo (1).selected);
+
+    m.selectTakeLane (1);   // Take 1
+    CHECK (m.getTransportState().currentTakeNumber == 1);
+    CHECK (m.getCurrentTakeDuration() == "0:10");
+    CHECK (m.getTakeLaneInfo (1).selected);
+
+    m.setTakeNote ("Better intonation in the arpeggios");
+    m.selectTakeLane (0);
+    CHECK (m.getTakeNote().isEmpty());
+    m.selectTakeLane (1);
+    CHECK (m.getTakeNote() == "Better intonation in the arpeggios");
+}
+
+TEST_CASE ("M adds a marker at the playhead", "[ui][adapter]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    f.workspace->getEngine().setPosition (f.seconds (30.0));
+    m.addMarkerAtPlayhead();
+    m.addMarkerAtPlayhead();
+
+    const auto markers = f.session().getMarkers();
+    REQUIRE (markers.size() == 2);
+    CHECK (markers[0].start == f.seconds (30.0));
+    CHECK (markers[1].name == "Marker 2");
+    CHECK (m.getMarkers().size() == 2);
+}

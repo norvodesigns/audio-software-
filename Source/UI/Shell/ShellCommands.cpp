@@ -1,5 +1,6 @@
 #include "ShellCommands.h"
 #include "MainShell.h"
+#include "InputMenus.h"
 
 namespace fermata::ui
 {
@@ -37,7 +38,7 @@ void ShellCommands::getAllCommands (juce::Array<juce::CommandID>& ids)
 {
     ids.addArray ({ CommandIDs::newSession, CommandIDs::openSession, CommandIDs::saveSession, CommandIDs::saveSessionAs,
                     CommandIDs::importAudio, CommandIDs::audioSettings,
-                    CommandIDs::undo, CommandIDs::redo,
+                    CommandIDs::undo, CommandIDs::redo, CommandIDs::addMarker,
                     CommandIDs::playStop, CommandIDs::record, CommandIDs::goToStart, CommandIDs::toggleLoop,
                     CommandIDs::showRecord, CommandIDs::showComp, CommandIDs::showEdit, CommandIDs::showPitch, CommandIDs::showMix });
 }
@@ -98,6 +99,11 @@ void ShellCommands::getCommandInfo (juce::CommandID id, juce::ApplicationCommand
             info.setActive (model.canRedo() && ! t.recording);
             break;
         }
+
+        case CommandIDs::addMarker:
+            info.setInfo ("Add Marker", "Marks the playhead position, e.g. a movement or a bar to revisit", "Edit", 0);
+            info.addDefaultKeypress ('m', 0);
+            break;
 
         case CommandIDs::playStop:
             info.setInfo (t.playing || t.recording ? "Stop" : "Play", "Starts or stops playback", "Transport", 0);
@@ -163,6 +169,11 @@ bool ShellCommands::perform (const InvocationInfo& info)
             shell.refreshAll();
             break;
 
+        case CommandIDs::addMarker:
+            model.addMarkerAtPlayhead();
+            shell.refreshAll();
+            break;
+
         case CommandIDs::playStop:
         {
             const auto t = model.getTransportState();
@@ -195,13 +206,16 @@ void ShellCommands::refreshCommandStatus()
     const auto undo = model.getUndoDescription() + (model.canUndo() ? "+" : "-");
     const auto redo = model.getRedoDescription() + (model.canRedo() ? "+" : "-");
     const auto looping = model.getTransportState().looping;
+    const auto structure = model.getStructureVersion();
 
-    if (undo != lastUndo || redo != lastRedo || looping != lastLooping)
+    if (undo != lastUndo || redo != lastRedo || looping != lastLooping || structure != lastStructure)
     {
         lastUndo = undo;
         lastRedo = redo;
         lastLooping = looping;
+        lastStructure = structure;
         manager.commandStatusChanged();
+        menuItemsChanged();   // the Add Input submenu lists the interface's inputs
     }
 }
 
@@ -248,6 +262,18 @@ juce::PopupMenu ShellCommands::editMenu()
     juce::PopupMenu m;
     m.addCommandItem (&manager, CommandIDs::undo);
     m.addCommandItem (&manager, CommandIDs::redo);
+    m.addSeparator();
+    m.addCommandItem (&manager, CommandIDs::addMarker);
+
+    juce::WeakReference<ShellCommands> weak (this);
+    m.addSubMenu ("Add Input", makeInputSourceMenu (model.getHardwareInputNames(), -1, 0, [weak] (int first, int n)
+    {
+        if (weak != nullptr)
+        {
+            weak->model.addInputTrack (first, n);
+            weak->shell.refreshAll();
+        }
+    }));
     return m;
 }
 

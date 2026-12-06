@@ -67,6 +67,9 @@ struct InputInfo
     juce::String port;   // "Scarlett input 1 · mic" (device channel name)
     bool armed = true;
     bool monitoring = false;
+    bool hasTrack = true;      // false: a hardware input not in the session yet
+    int firstChannel = 0;      // hardware channel, 0-based
+    int numChannels = 1;       // 1 mono, 2 stereo pair
 };
 
 enum class TakeVerdict { none, keeper, partial, discard };
@@ -78,6 +81,7 @@ struct TakeLaneInfo
     bool live = false;      // currently recording
     int takeIndex = 0;      // for lane colour
     double lengthFraction = 1.0;  // how much of the lane width the audio covers (live takes grow)
+    bool selected = false;  // the take the inspector shows
 };
 
 struct Marker
@@ -163,6 +167,10 @@ public:
     virtual void setInputArmed (int, bool) {}
     virtual void setInputMonitoring (int, bool) {}
     virtual void setInputName (int, const juce::String&) {}   // renames the input's track
+    virtual juce::StringArray getHardwareInputNames() const { return {}; }
+    virtual void addInputTrack (int /*firstChannel*/, int /*numChannels*/) {}
+    virtual void setInputSource (int /*input*/, int /*firstChannel*/, int /*numChannels*/) {}
+    virtual void removeInput (int) {}
 
     // Transport
     virtual TransportState getTransportState() const = 0;
@@ -174,6 +182,8 @@ public:
     virtual const WaveformSource* getTakeWaveform (int lane) const = 0;
     virtual double getPlayheadFraction() const = 0;
     virtual void setPlayheadFraction (double) {}   // click to seek on the takes timeline
+    virtual void selectTakeLane (int) {}            // shows that take in the inspector
+    virtual void addMarkerAtPlayhead() {}
     virtual double getTimelineLengthSeconds() const = 0;   // what the takes lanes span
     virtual std::vector<Marker> getMarkers() const = 0;
     virtual juce::String getTakeNote() const = 0;

@@ -21,6 +21,7 @@ namespace CommandIDs
 
         undo = 0x2101,
         redo,
+        addMarker,
 
         playStop = 0x2201,
         record,
@@ -89,6 +90,7 @@ private:
     juce::ScopedMessageBox messageBox;
     juce::String lastUndo, lastRedo;
     bool lastLooping = false;
+    juce::uint32 lastStructure = 0;
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (ShellCommands)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ShellCommands)

@@ -133,12 +133,27 @@ void InputCard::paint (juce::Graphics& g)
 
 void InputCard::mouseMove (const juce::MouseEvent& e)
 {
-    setMouseCursor (nameArea.contains (e.getPosition()) ? juce::MouseCursor::IBeamCursor : juce::MouseCursor::NormalCursor);
+    const auto p = e.getPosition();
+    setMouseCursor (nameArea.contains (p) ? juce::MouseCursor::IBeamCursor
+                                          : (portArea.contains (p) ? juce::MouseCursor::PointingHandCursor
+                                                                   : juce::MouseCursor::NormalCursor));
+}
+
+void InputCard::mouseDown (const juce::MouseEvent& e)
+{
+    if ((e.mods.isPopupMenu() || portArea.contains (e.getPosition())) && onMenuRequested)
+        onMenuRequested();
 }
 
 void InputCard::mouseDoubleClick (const juce::MouseEvent& e)
 {
-    if (! nameArea.contains (e.getPosition()) || onRenamed == nullptr)
+    if (nameArea.contains (e.getPosition()))
+        beginRename();
+}
+
+void InputCard::beginRename()
+{
+    if (onRenamed == nullptr)
         return;
 
     rename.onCommit = [this] (const juce::String& name) { if (onRenamed) onRenamed (name); };
@@ -152,6 +167,7 @@ void InputCard::resized()
     arm.setBounds (top.removeFromLeft (30));
     peakArea = top.removeFromRight (juce::jmin (220, top.getWidth() / 2)).withTrimmedBottom (4);
     nameArea = top.withTrimmedLeft (12).removeFromTop (16);
+    portArea = top.withTrimmedLeft (12).withTrimmedTop (16);
 
     r.removeFromTop (12);
     meter.setBounds (r.removeFromTop (16));
