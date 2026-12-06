@@ -15,7 +15,9 @@ struct Template {
     std::vector<std::pair<int, float>> salience;  // (salience bin, weight)
     std::vector<int> attacked;                    // midi
     std::vector<int> sustained;                   // midi
+    std::vector<int> attackedBins;                // salience bin per attacked pitch
     float weightSum = 0.0f;
+    bool broken = false;  // 3+ pitches: violinists break (arpeggiate) such chords
 };
 
 struct Model {
@@ -26,6 +28,7 @@ struct Model {
     std::vector<std::vector<int>> structPred;  // for measure-start events
     std::vector<char> repeated;                // same sounding set as previous event
     std::vector<char> grace;
+    std::vector<double> ioiQ;                  // quarter notes until the next event's onset
 };
 
 Model buildModel(const Score& score, const std::vector<ScoreEvent>& events, const Features& f) {
@@ -36,6 +39,16 @@ Model buildModel(const Score& score, const std::vector<ScoreEvent>& events, cons
     m.structPred.resize(static_cast<size_t>(m.S));
     m.repeated.assign(static_cast<size_t>(m.S), 0);
     m.grace.assign(static_cast<size_t>(m.S), 0);
+    m.ioiQ.assign(static_cast<size_t>(m.S), 0.0);
+    for (int e = 0; e < m.S; ++e) {
+        const auto& ev = events[static_cast<size_t>(e)];
+        double ioi = ev.durationQ;
+        if (e + 1 < m.S) {
+            const double d = events[static_cast<size_t>(e + 1)].onsetQ - ev.onsetQ;
+            if (d > 0.0) ioi = d;
+        }
+        m.ioiQ[static_cast<size_t>(e)] = ev.grace ? 0.0 : std::max(0.0, ioi);
+    }
     std::map<std::pair<std::vector<int>, std::vector<int>>, int> ids;
     for (int e = 0; e < m.S; ++e) {
         const auto& ev = events[static_cast<size_t>(e)];
@@ -61,8 +74,12 @@ Model buildModel(const Score& score, const std::vector<ScoreEvent>& events, cons
                     t.weightSum += w;
                 }
             };
-            for (int p : att) addBin(p, 1.0f);
+            for (int p : att) {
+                addBin(p, 1.0f);
+                t.attackedBins.push_back(t.salience.empty() ? 0 : t.salience.back().first);
+            }
             for (int p : sus) addBin(p, 0.5f);
+            t.broken = att.size() >= 3;
             it = ids.emplace(key, static_cast<int>(m.templates.size())).first;
             m.templates.push_back(std::move(t));
         }
@@ -120,7 +137,12 @@ float matchAt(const Template& t, const Features& f, int frame, const AlignOption
     }
     const float v = f.voiced[static_cast<size_t>(frame)];
     const float c = f.f0Cents[static_cast<size_t>(frame)];
-    if (v > 0.2f && c == c) {
+    const bool hasF0 = v > 0.2f && c == c;
+    const float sigma = static_cast<float>(o.f0SigmaSemitones);
+    const float a = hasF0 ? static_cast<float>(o.f0Weight) * v : 0.0f;
+    auto f0Match = [&](float d) { return std::exp(-0.5f * (d / sigma) * (d / sigma)); };
+    float m = ms;
+    if (hasF0) {
         const float semis = c / 100.0f;
         float d = 99.0f;
         for (int p : t.attacked) {
@@ -131,12 +153,23 @@ float matchAt(const Template& t, const Features& f, int frame, const AlignOption
             const float dd = std::abs(semis - static_cast<float>(p));
             d = std::min(d, dd + 0.3f);
         }
-        const float sigma = static_cast<float>(o.f0SigmaSemitones);
-        const float mf = std::exp(-0.5f * (d / sigma) * (d / sigma));
-        const float a = static_cast<float>(o.f0Weight) * v;
-        return a * mf + (1.0f - a) * ms;
+        m = a * f0Match(d) + (1.0f - a) * ms;
     }
-    return ms;
+    if (t.broken) {
+        // A broken chord sounds one or two of its notes at a time: score the best single note.
+        float best = 0.0f;
+        for (size_t i = 0; i < t.attacked.size(); ++i) {
+            const float sp = sal[t.attackedBins[i]];
+            float mi = sp;
+            if (hasF0) {
+                const float dd = std::abs(c / 100.0f - static_cast<float>(t.attacked[i]));
+                mi = a * f0Match(std::min(dd, std::abs(dd - 12.0f) + 0.35f)) + (1.0f - a) * sp;
+            }
+            best = std::max(best, mi);
+        }
+        m = std::max(m, 0.95f * best);
+    }
+    return m;
 }
 
 }  // namespace
@@ -168,9 +201,15 @@ Alignment alignToScore(const Score& score, const std::vector<ScoreEvent>& events
     std::vector<double> obsT(static_cast<size_t>(nt));
     auto computeObs = [&](int t) {
         const double g = f.gate[static_cast<size_t>(t)] * o.observationScale;
-        for (int k = 0; k < nt; ++k)
-            obsT[static_cast<size_t>(k)] = g * (matchAt(m.templates[static_cast<size_t>(k)], f, t, o) - o.matchThreshold);
-        return g * (o.garbageMatch - o.matchThreshold);
+        double bestMatch = 0.0;
+        for (int k = 0; k < nt; ++k) {
+            const double mk = matchAt(m.templates[static_cast<size_t>(k)], f, t, o);
+            bestMatch = std::max(bestMatch, mk);
+            obsT[static_cast<size_t>(k)] = g * (mk - o.matchThreshold);
+        }
+        // Free playing is a filler model: it explains any pitched sound almost as well as the best
+        // score position, so it wins over stretches that don't follow the score in order.
+        return g * (std::max(o.garbageMatch, o.garbageRelative * bestMatch) - o.matchThreshold);
     };
     auto advCost = [&](int t, int e) {
         if (m.grace[static_cast<size_t>(e)]) return 0.2;
@@ -180,68 +219,138 @@ Alignment alignToScore(const Score& score, const std::vector<ScoreEvent>& events
         return c;
     };
 
-    std::vector<double> prev(static_cast<size_t>(S + 1)), cur(static_cast<size_t>(S + 1));
+    // Path-carried duration state (approximate explicit-duration Viterbi): frames spent in the
+    // current event, the local tempo in frames per quarter (0 = not known yet) and how many events
+    // the tempo estimate is based on.
+    struct State {
+        std::vector<double> score;
+        std::vector<float> dur;
+        std::vector<float> tempo;
+        std::vector<unsigned char> count;
+        void resize(int n) {
+            score.assign(static_cast<size_t>(n), 0.0);
+            dur.assign(static_cast<size_t>(n), 0.0f);
+            tempo.assign(static_cast<size_t>(n), 0.0f);
+            count.assign(static_cast<size_t>(n), 0);
+        }
+    };
+    State prevS, curS;
+    prevS.resize(S + 1);
+    curS.resize(S + 1);
+    std::vector<double>& prev = prevS.score;
     std::vector<int> bestPrev(static_cast<size_t>(T), 0);
     std::vector<unsigned char> freeFromBest(static_cast<size_t>(T), 0);
     const int B = std::max(16, o.blockFrames);
     const int numBlocks = (T - 1) / B + 1;
-    std::vector<std::vector<double>> snapshots(static_cast<size_t>(numBlocks));
+    std::vector<State> snapshots(static_cast<size_t>(numBlocks));
+    const float minTempo = static_cast<float>(0.2 * f.sampleRate / f.hop);   // 300 qpm
+    const float maxTempo = static_cast<float>(3.0 * f.sampleRate / f.hop);   // 20 qpm
+    // Cost of leaving an event after `dur` frames when `ioi` quarters were expected at `tempo`.
+    auto durationPenalty = [&](float dur, float tempo, double ioi) {
+        if (o.durationWeight <= 0.0 || tempo <= 0.0f || ioi <= 0.0) return 0.0;
+        const double expected = tempo * ioi;
+        const double l = std::log((dur + 2.0) / (expected + 2.0));
+        const double w = l > 0.0 ? 0.5 : 1.0;  // lengthening (rubato, pauses) is more common than rushing
+        return o.durationWeight * std::min(o.durationPenaltyCap, w * l * l);
+    };
+    auto nextTempo = [&](float dur, float tempo, unsigned char count, double ioi) {
+        if (ioi <= 0.0) return tempo;
+        const float observed = std::clamp(static_cast<float>(dur / ioi), minTempo, maxTempo);
+        if (tempo <= 0.0f || count == 0) return observed;
+        const double a = std::max(o.tempoAdapt, 1.0 / (count + 1.0));
+        return static_cast<float>(std::exp((1.0 - a) * std::log(tempo) + a * std::log(observed)));
+    };
 
     // One frame of the recursion. When `codes` is non-null the transition codes are recorded.
     auto step = [&](int t, unsigned char* codes) {
+        const auto& P = prevS;
+        auto& C = curS;
         double best = negInf;
         int bestIdx = 0;
         for (int e = 0; e < S; ++e)
-            if (prev[static_cast<size_t>(e)] > best) { best = prev[static_cast<size_t>(e)]; bestIdx = e; }
+            if (P.score[static_cast<size_t>(e)] > best) { best = P.score[static_cast<size_t>(e)]; bestIdx = e; }
         bestPrev[static_cast<size_t>(t - 1)] = bestIdx;
         const double obsG = computeObs(t);
-        const double jumpBase = best - (afterBreak[static_cast<size_t>(t)] ? o.restartAfterBreakCost : o.restartCost);
-        const double freeBase = prev[static_cast<size_t>(G)] - o.fromGarbageCost;
+        const bool brk = afterBreak[static_cast<size_t>(t)] != 0;
+        const double jumpBase = best - (brk ? o.restartAfterBreakCost : o.restartCost);
+        // Leaving free playing is a restart too (cheap only after a pause), so a short detour
+        // through free playing is never a cheaper way to jump than a restart.
+        const double freeBase = P.score[static_cast<size_t>(G)] - (brk ? o.restartAfterBreakCost : o.restartCost);
+        const double freeToStart = P.score[static_cast<size_t>(G)] - (brk ? o.fromGarbageCost : o.restartCost);
+        const float bestTempo = P.tempo[static_cast<size_t>(bestIdx)];
         for (int e = 0; e < S; ++e) {
-            double v = prev[static_cast<size_t>(e)];
+            const size_t ue = static_cast<size_t>(e);
+            double v = P.score[ue];
             unsigned char code = kStay;
+            int from = e;
             const double adv = advCost(t, e);
             if (e >= 1) {
-                const double c = prev[static_cast<size_t>(e - 1)] - adv;
-                if (c > v) { v = c; code = kAdvance; }
+                const size_t up = ue - 1;
+                const double c = P.score[up] - adv - durationPenalty(P.dur[up], P.tempo[up], m.ioiQ[up]);
+                if (c > v) { v = c; code = kAdvance; from = e - 1; }
             }
             if (e >= 2) {
-                const double skip = m.grace[static_cast<size_t>(e - 1)] ? 0.5 : o.skipCost;
-                const double c = prev[static_cast<size_t>(e - 2)] - skip - adv;
-                if (c > v) { v = c; code = kSkip; }
+                const size_t up = ue - 2;
+                const double skip = m.grace[ue - 1] ? 0.5 : o.skipCost;
+                const double c = P.score[up] - skip - adv -
+                                 durationPenalty(P.dur[up], P.tempo[up], m.ioiQ[up] + m.ioiQ[ue - 1]);
+                if (c > v) { v = c; code = kSkip; from = e - 2; }
             }
-            const auto& preds = m.structPred[static_cast<size_t>(e)];
+            const auto& preds = m.structPred[ue];
             for (size_t k = 0; k < preds.size(); ++k) {
-                const double c = prev[static_cast<size_t>(preds[k])] - o.structuralJumpCost - adv;
-                if (c > v) { v = c; code = static_cast<unsigned char>(kStruct | (k << 3)); }
+                const size_t up = static_cast<size_t>(preds[k]);
+                // A repeat or D.C. needs the passage before it to have been played: right after a
+                // (re)start it is just a disguised restart.
+                const double settle = P.count[up] < 8 ? o.restartCost : 0.0;
+                const double c = P.score[up] - o.structuralJumpCost - settle - adv -
+                                 durationPenalty(P.dur[up], P.tempo[up], m.ioiQ[up]);
+                if (c > v) { v = c; code = static_cast<unsigned char>(kStruct | (k << 3)); from = preds[k]; }
             }
-            const double extra = m.measureStart[static_cast<size_t>(e)] ? 0.0 : o.midMeasureExtraCost;
-            if (jumpBase - extra > v) { v = jumpBase - extra; code = kJump; }
-            if (freeBase - extra > v) { v = freeBase - extra; code = kFromFree; }
-            cur[static_cast<size_t>(e)] = v + obsT[static_cast<size_t>(m.templateOf[static_cast<size_t>(e)])];
+            const double extra = m.measureStart[ue] ? 0.0 : o.midMeasureExtraCost;
+            if (jumpBase - extra > v) { v = jumpBase - extra; code = kJump; from = -1; }
+            const double fromFree = e == 0 ? freeToStart : freeBase - extra;  // from the top is the usual case
+            if (fromFree > v) { v = fromFree; code = kFromFree; from = -2; }
+            C.score[ue] = v + obsT[static_cast<size_t>(m.templateOf[ue])];
+            if (code == kStay) {
+                C.dur[ue] = P.dur[ue] + 1.0f;
+                C.tempo[ue] = P.tempo[ue];
+                C.count[ue] = P.count[ue];
+            } else if (from >= 0) {
+                const size_t up = static_cast<size_t>(from);
+                const double ioi = (code & 7) == kSkip ? m.ioiQ[up] + m.ioiQ[up + 1] : m.ioiQ[up];
+                C.dur[ue] = 1.0f;
+                C.tempo[ue] = nextTempo(P.dur[up], P.tempo[up], P.count[up], ioi);
+                C.count[ue] = static_cast<unsigned char>(std::min(20, P.count[up] + (ioi > 0.0 ? 1 : 0)));
+            } else {
+                // Restart: the player probably keeps a similar tempo, but let it re-adapt quickly.
+                C.dur[ue] = 1.0f;
+                C.tempo[ue] = from == -1 ? bestTempo : 0.0f;
+                C.count[ue] = from == -1 && bestTempo > 0.0f ? 1 : 0;
+            }
             if (codes) codes[e] = code;
         }
-        const double stayG = prev[static_cast<size_t>(G)];
+        const double stayG = P.score[static_cast<size_t>(G)];
         const double toG = best - o.toGarbageCost;
         freeFromBest[static_cast<size_t>(t)] = toG > stayG ? 1 : 0;
-        cur[static_cast<size_t>(G)] = std::max(stayG, toG) + obsG;
-        std::swap(prev, cur);
+        C.score[static_cast<size_t>(G)] = std::max(stayG, toG) + obsG;
+        std::swap(prevS, curS);
     };
 
     // Frame 0.
     {
         const double obsG = computeObs(0);
         for (int e = 0; e < S; ++e) {
-            double start = e == 0 ? 0.0 : 0.5 * o.restartAfterBreakCost;
+            double start = e == 0 ? 0.0 : o.restartAfterBreakCost;
             if (e > 0 && !m.measureStart[static_cast<size_t>(e)]) start += o.midMeasureExtraCost;
-            prev[static_cast<size_t>(e)] = obsT[static_cast<size_t>(m.templateOf[static_cast<size_t>(e)])] - start;
+            prevS.score[static_cast<size_t>(e)] = obsT[static_cast<size_t>(m.templateOf[static_cast<size_t>(e)])] - start;
+            prevS.dur[static_cast<size_t>(e)] = 1.0f;
         }
-        prev[static_cast<size_t>(G)] = obsG - 1.0;
+        prevS.score[static_cast<size_t>(G)] = obsG - 1.0;
     }
-    snapshots[0] = prev;
+    snapshots[0] = prevS;
     for (int t = 1; t < T; ++t) {
         step(t, nullptr);
-        if (t % B == 0) snapshots[static_cast<size_t>(t / B)] = prev;
+        if (t % B == 0) snapshots[static_cast<size_t>(t / B)] = prevS;
         if ((t & 511) == 0 && progress && !progress(0.5 * t / T)) throw pitchcore::Cancelled{};
     }
     {
@@ -267,7 +376,7 @@ Alignment alignToScore(const Score& score, const std::vector<ScoreEvent>& events
         const int t1 = std::min(T - 1, (b + 1) * B);
         if (t1 <= t0) continue;
         codes.assign(static_cast<size_t>(t1 - t0) * static_cast<size_t>(S), 0);
-        prev = snapshots[static_cast<size_t>(b)];
+        prevS = snapshots[static_cast<size_t>(b)];
         for (int t = t0 + 1; t <= t1; ++t) step(t, codes.data() + static_cast<size_t>(t - t0 - 1) * S);
         for (int t = t1; t > t0; --t) {
             const int s = path[static_cast<size_t>(t)];
@@ -312,7 +421,11 @@ Alignment alignToScore(const Score& score, const std::vector<ScoreEvent>& events
             continue;
         }
         const unsigned char how = t == 0 ? static_cast<unsigned char>(kJump) : arrival[static_cast<size_t>(t)];
-        const bool newPass = pass < 0 || inFree || how == kJump || how == kStruct || how == kFromFree;
+        // A structural jump forward (to a second ending, a coda) continues the pass; one backward
+        // (a repeat, D.C., D.S.) starts a new one, like a restart does.
+        const int prevEvent = t > 0 ? path[static_cast<size_t>(t - 1)] : -1;
+        const bool backward = how == kStruct && prevEvent >= 0 && prevEvent < G && s <= prevEvent;
+        const bool newPass = pass < 0 || inFree || how == kJump || backward || how == kFromFree;
         if (newPass) {
             AlignmentPass p;
             if (pass < 0 && !inFree) p.entry = AlignmentPass::Entry::Start;

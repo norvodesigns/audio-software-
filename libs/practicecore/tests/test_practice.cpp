@@ -174,6 +174,9 @@ TEST_CASE("A wrong note is reported as a wrong note, not as out of tune", "[prac
     for (const auto& pn : r.report.notes)
         if (pn.scoreNote == 34) wrong = &pn;
     REQUIRE(wrong != nullptr);
+    INFO("measured " << wrong->measured << " cents " << wrong->measuredCents << " expected " << wrong->equalCents
+         << " conf " << wrong->confidence << " align " << wrong->alignConfidence << " dur " << wrong->durationSeconds
+         << " severity " << pitchcore::severityId(wrong->severity));
     REQUIRE(wrong->wrongNote);
     REQUIRE(wrong->playedMidi == 77);
     REQUIRE_FALSE(wrong->judged());

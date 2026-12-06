@@ -30,13 +30,20 @@ struct AlignOptions {
     double repeatedNoteCost = 2.5;   ///< Extra cost to advance between identical pitches without an onset.
     double skipCost = 5.0;           ///< Missing out one event.
     double structuralJumpCost = 2.5; ///< Repeat / volta / D.C. / D.S. / coda.
-    double restartCost = 14.0;       ///< Jump anywhere while playing.
-    double restartAfterBreakCost = 6.0; ///< Jump after a pause (typical practice restart).
+    double restartCost = 40.0;       ///< Jump anywhere while playing (needs a few seconds of clear evidence).
+    double restartAfterBreakCost = 12.0; ///< Jump after a pause (typical practice restart).
     double midMeasureExtraCost = 3.0;   ///< Extra for restarting somewhere other than a measure start.
-    double garbageMatch = 0.3;       ///< Per-frame match credited to free playing.
+    double garbageMatch = 0.3;       ///< Per-frame match credited to free playing (floor) ...
+    double garbageRelative = 0.85;   ///< ... or this share of the best-matching score position.
     double toGarbageCost = 6.0;
-    double fromGarbageCost = 3.0;
+    double fromGarbageCost = 3.0;    ///< Free playing, a pause, then the first bar (elsewhere costs a restart).
     double breakSeconds = 0.25;      ///< Silence this long counts as a pause.
+    /// Duration model: cost per event of w * ln(actual / expected)^2, where the expected length
+    /// comes from the score's inter-onset interval and the tempo carried along the path (so slow
+    /// practice tempos are fine; a path that stretches and squeezes notes arbitrarily is not).
+    double durationWeight = 1.0;
+    double durationPenaltyCap = 3.0; ///< Per event, in units of durationWeight.
+    double tempoAdapt = 0.3;         ///< How fast the carried tempo follows the playing (0..1).
     int blockFrames = 2048;          ///< Checkpoint interval (memory/time trade-off).
 };
 

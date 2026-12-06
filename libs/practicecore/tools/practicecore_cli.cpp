@@ -22,7 +22,7 @@ namespace {
 int usage() {
     std::fprintf(stderr,
                  "usage:\n"
-                 "  practicecore-cli score <score.musicxml|.mxl>\n"
+                 "  practicecore-cli score <score.musicxml|.mxl> [--notes]\n"
                  "  practicecore-cli analyse <recording.wav> <score> [--part N] [--ref HZ] [--fixed]\n"
                  "                   [--json FILE] [--suggestions FILE] [--coach-request FILE] [--quiet]\n");
     return 2;
@@ -45,9 +45,23 @@ bool loadScore(const std::string& path, Score& score) {
     return true;
 }
 
-int cmdScore(const std::string& path) {
+int cmdScore(const std::string& path, bool notesCsv) {
     Score s;
     if (!loadScore(path, s)) return 1;
+    if (notesCsv) {
+        // Machine-readable dump for evaluation scripts.
+        std::printf("order");
+        for (int m : s.unfoldedOrder()) std::printf(",%d", m);
+        std::printf("\nmeasure_start_q");
+        for (const auto& m : s.measures) std::printf(",%.6f", m.startQ);
+        std::printf("\nmeasure_length_q");
+        for (const auto& m : s.measures) std::printf(",%.6f", m.lengthQ);
+        std::printf("\nindex,part,measure,onset_q,duration_q,midi,name,grace,tie_continuation\n");
+        for (const auto& n : s.notes)
+            std::printf("%d,%d,%d,%.6f,%.6f,%d,%s,%d,%d\n", n.index, n.part, n.measure, n.onsetQ, n.durationQ,
+                        n.sounding.midi(), n.written.name().c_str(), n.grace ? 1 : 0, n.tieContinuation ? 1 : 0);
+        return 0;
+    }
     std::printf("%s%s%s\n", s.title.c_str(), s.movement.empty() ? "" : " / ", s.movement.c_str());
     if (!s.composer.empty()) std::printf("by %s\n", s.composer.c_str());
     std::printf("%zu parts, %zu measures, %zu notes, %d pages%s\n", s.parts.size(), s.measures.size(), s.notes.size(),
@@ -83,6 +97,33 @@ int cmdAnalyse(int argc, char** argv) {
         else if (a == "--suggestions") suggestionsOut = next();
         else if (a == "--coach-request") coachOut = next();
         else if (a == "--quiet") quiet = true;
+        else if (a == "--set") {
+            // Tuning knobs for evaluation: --set name=value (alignment and measurement options).
+            const std::string kv = next();
+            const auto eq = kv.find('=');
+            if (eq == std::string::npos) return usage();
+            const std::string k = kv.substr(0, eq);
+            const double v = std::atof(kv.c_str() + eq + 1);
+            auto& al = opt.align;
+            if (k == "matchThreshold") al.matchThreshold = v;
+            else if (k == "observationScale") al.observationScale = v;
+            else if (k == "f0Weight") al.f0Weight = v;
+            else if (k == "advanceCost") al.advanceCost = v;
+            else if (k == "onsetBonus") al.onsetBonus = v;
+            else if (k == "repeatedNoteCost") al.repeatedNoteCost = v;
+            else if (k == "skipCost") al.skipCost = v;
+            else if (k == "structuralJumpCost") al.structuralJumpCost = v;
+            else if (k == "restartCost") al.restartCost = v;
+            else if (k == "restartAfterBreakCost") al.restartAfterBreakCost = v;
+            else if (k == "midMeasureExtraCost") al.midMeasureExtraCost = v;
+            else if (k == "garbageMatch") al.garbageMatch = v;
+            else if (k == "garbageRelative") al.garbageRelative = v;
+            else if (k == "toGarbageCost") al.toGarbageCost = v;
+            else if (k == "fromGarbageCost") al.fromGarbageCost = v;
+            else if (k == "durationWeight") al.durationWeight = v;
+            else if (k == "wrongNoteCents") opt.wrongNoteCents = v;
+            else { std::fprintf(stderr, "unknown option %s\n", k.c_str()); return 2; }
+        }
         else return usage();
     }
     if (opt.style == pitchcore::TargetStyle::Fixed) opt.fixedTuning.referenceHz = opt.referenceHz;
@@ -155,7 +196,7 @@ int main(int argc, char** argv) {
     if (argc < 3) return usage();
     const std::string cmd = argv[1];
     try {
-        if (cmd == "score") return cmdScore(argv[2]);
+        if (cmd == "score") return cmdScore(argv[2], argc > 3 && std::strcmp(argv[3], "--notes") == 0);
         if (cmd == "analyse" || cmd == "analyze") return cmdAnalyse(argc, argv);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "error: %s\n", e.what());

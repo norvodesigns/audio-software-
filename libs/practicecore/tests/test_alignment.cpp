@@ -76,20 +76,43 @@ TEST_CASE("Follows a taken repeat and a skipped one", "[align][repeat]") {
 }
 
 TEST_CASE("Warm-up playing outside the score is not matched to it", "[align][free]") {
-    const auto r = analyse(etude(), [](Run& run) {
-        // Open-string tuning and a G major arpeggio not in the piece, then the piece.
-        const double tune[] = {6900, 7600, 6200, 5500, 5900, 6300, 6600, 7100, 7500, 7800};
+    double pieceStart = 0.0;
+    const auto r = analyse(etude(), [&](Run& run) {
+        // Tuning fifths on the open strings, then a B flat major scale, then the piece.
         double t = 0.3;
-        for (double c : tune) {
+        const double fifths[][2] = {{5500, 6200}, {6200, 6900}, {6900, 7600}};
+        for (const auto& f : fifths) {
+            for (double c : f) {
+                SynthNote x;
+                x.startSec = t;
+                x.durationSec = 1.8;
+                x.cents = c + 3.9 - (c == 5500 ? 3.9 : c == 6200 ? 2.0 : c == 7600 ? -2.0 : 0.0);
+                x.vibratoDepthCents = 0.0;
+                run.perf.synth.push_back(x);
+            }
+            t += 2.2;
+        }
+        const double scale[] = {5800, 6000, 6200, 6300, 6500, 6700, 6900, 7000, 6900, 6700, 6500, 6300, 6200, 6000, 5800};
+        for (double c : scale) {
             SynthNote x;
             x.startSec = t;
-            x.durationSec = 0.9;
+            x.durationSec = 0.45;
             x.cents = c + 3.9;
             run.perf.synth.push_back(x);
-            t += 1.0;
+            t += 0.5;
         }
-        perform(run.perf, run.score, 0, range(0, 11), t + 1.5, 0, PerformOptions{});
+        pieceStart = t + 1.5;
+        perform(run.perf, run.score, 0, range(0, 11), pieceStart, 0, PerformOptions{});
     });
     REQUIRE(onsetAccuracy(r, 0.05) > 0.93);
+    int beforePiece = 0;
+    std::string which;
+    for (const auto& pn : r.report.notes)
+        if (!pn.missed && pn.start / 48000.0 < pieceStart - 0.2) {
+            ++beforePiece;
+            which += " " + pn.written.name() + "@" + std::to_string(pn.start / 48000.0).substr(0, 5);
+        }
+    INFO(beforePiece << " notes of the warm-up were placed in the score:" << which);
+    REQUIRE(beforePiece <= 5);  // of 21 warm-up notes; the very first tuning note may take the first bar
     REQUIRE_FALSE(r.report.alignment.freePlaying.empty());
 }

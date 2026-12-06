@@ -240,17 +240,44 @@ PracticeReport analysePractice(const float* const* channels, int numChannels, pi
                     bool use = m.valid;
                     double cents = m.perceivedCents, conf = m.confidence;
                     if (use && std::abs(cents - pn.equalCents) > o.wrongNoteCents) {
-                        // Octave slip of the pitch track or a wrong note? Ask the expected partials.
-                        const auto vm = detail::measureVoices(mono.data(), n, sr, s0, s1, {pn.equalCents}, o.wrongNoteCents);
-                        if (vm[0].valid && vm[0].confidence >= 0.5 && std::abs(std::fmod(std::abs(cents - pn.equalCents) + 600.0, 1200.0) - 600.0) < o.wrongNoteCents) {
+                        // Pitch-track slip (octave, twelfth, fifth: subharmonic or partial locking),
+                        // a boundary that leaked into a neighbouring note, or a real wrong note?
+                        // The written note counts as played when its own partials are there.
+                        // Both hypotheses at once, so partials they share (and ringing neighbours that
+                        // happen to land on one) don't count for either.
+                        const auto vm = detail::measureVoices(mono.data(), n, sr, s0, s1, {pn.equalCents, cents}, o.wrongNoteCents);
+                        const double heardConf = vm[1].valid ? vm[1].confidence : 0.0;
+                        if (vm[0].valid && vm[0].confidence >= 0.35 && vm[0].confidence >= 0.6 * heardConf) {
                             cents = vm[0].cents;
                             conf = vm[0].confidence * 0.8;
                         } else {
-                            pn.wrongNote = true;
-                            pn.playedMidi = static_cast<int>(std::lround((cents - refOffset) / 100.0));
+                            const int heard = static_cast<int>(std::lround((cents - refOffset) / 100.0));
+                            const double ratio = std::abs(cents - pn.equalCents);
+                            bool harmonic = false;
+                            for (double r : {1200.0, 1901.955, 2400.0, 701.955, 2786.314, 3101.955})
+                                harmonic |= std::abs(ratio - r) < 50.0;
+                            // The note's own alignment confidence is low by construction (it did not
+                            // match the score); the notes around it must be solidly aligned instead.
+                            bool neighbour = false;
+                            int solidNeighbours = 0, neighbours = 0;
+                            for (int dv : {-1, 1}) {
+                                int u = v + dv;
+                                while (u >= 0 && u < V && al.visits[static_cast<size_t>(u)].missed) u += dv;
+                                if (u < 0 || u >= V || al.visits[static_cast<size_t>(u)].pass != vis.pass) continue;
+                                ++neighbours;
+                                solidNeighbours += al.visits[static_cast<size_t>(u)].confidence >= 0.5f ? 1 : 0;
+                                for (int p : eventPitches(al.visits[static_cast<size_t>(u)].event, true)) neighbour |= p == heard;
+                            }
+                            const bool sure = m.confidence >= 0.6 && pn.durationSeconds >= 0.08 && neighbours > 0 &&
+                                              solidNeighbours == neighbours;
+                            use = false;  // not an intonation measurement either way
+                            if (sure && !harmonic && !neighbour) {
+                                pn.wrongNote = true;
+                                pn.playedMidi = heard;
+                            }
                         }
                     }
-                    if (!use) {
+                    if (!m.valid) {
                         const auto vm = detail::measureVoices(mono.data(), n, sr, s0, s1, {pn.equalCents}, o.wrongNoteCents);
                         if (vm[0].valid) {
                             use = true;
