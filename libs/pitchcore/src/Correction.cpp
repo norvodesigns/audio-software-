@@ -118,17 +118,33 @@ CorrectionCurve buildCorrectionCurve(const Analysis& A, const PitchEdit& E) {
     std::vector<double> base, vib, drift, formant;
     std::vector<int> owner(static_cast<size_t>(T), -1);
 
+    const DetectedTargets targets = detectedNoteTargets(A, S.tuning, S.targets);
+    curve.keys = targets.keys;
+    curve.keysEstimated = targets.keysEstimated;
+
     for (size_t i = 0; i < A.notes.size(); ++i) {
         const Note& n = A.notes[i];
         ResolvedNote& r = curve.notes[i];
         r.noteIndex = static_cast<int>(i);
         const NoteEdit* e = E.findEdit(n);
         const bool explicitTarget = e && e->targetCents.has_value();
+        const DetectedTarget& auto_ = targets.notes[i];
+        r.spelling = auto_.spelling;
+        r.scaleDegree = auto_.scaleDegree;
+        r.keyIndex = auto_.keyIndex;
+        r.explicitTarget = explicitTarget;
         if (explicitTarget) {
             r.targetCents = *e->targetCents;
             r.targetMidi = static_cast<int>(std::lround(r.targetCents / 100.0));
+            if (r.targetMidi != auto_.midi) {
+                r.spelling = Spelling{};
+                r.scaleDegree = 0;
+            }
         } else {
-            r.targetCents = S.tuning.nearest(n.centerCents, &r.targetMidi);
+            r.targetCents = auto_.cents;
+            r.targetMidi = auto_.midi;
+            r.referenceCents = auto_.referenceCents;
+            r.targetReasons = auto_.reasons;
         }
         r.amount = std::clamp(e && e->amount ? *e->amount : S.amount, 0.0, 1.0);
         r.vibratoScale = std::clamp(e && e->vibratoScale ? *e->vibratoScale : S.vibratoScale, 0.0, 2.0);

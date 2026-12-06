@@ -3,6 +3,7 @@
 #include <optional>
 #include <vector>
 
+#include "pitchcore/NoteTargets.h"
 #include "pitchcore/Tuning.h"
 #include "pitchcore/Types.h"
 
@@ -10,7 +11,10 @@ namespace pitchcore {
 
 /// Clip/source-wide correction settings. Every per-note value can be overridden by a NoteEdit.
 struct CorrectionSettings {
-    Tuning tuning = Tuning::equal(441.0);  ///< Matt's default concert pitch: A = 441 Hz.
+    /// Reference A (default 441 Hz) and, for TargetStyle::Fixed, the tuning table.
+    Tuning tuning = Tuning::equal(441.0);
+    /// How targets are chosen: by default the adaptive key/interval model on the player's reference.
+    TargetSettings targets;
     double amount = 1.0;          ///< 0..1: how far note centres move toward their target.
     double vibratoScale = 1.0;    ///< 0..2: 1 keeps the player's vibrato exactly, 0 removes it.
     double driftCorrection = 0.0; ///< 0..1: 0 keeps slow pitch drift within a note, 1 flattens it.
@@ -28,7 +32,7 @@ struct CorrectionSettings {
 struct NoteEdit {
     SampleIndex start = 0;
     SampleIndex end = 0;
-    std::optional<double> targetCents;     ///< Absolute target (cents, 6900 == 440 Hz). Unset = snap to tuning.
+    std::optional<double> targetCents;     ///< Absolute target (cents, 6900 == 440 Hz). Unset = automatic target.
     std::optional<double> amount;
     std::optional<double> vibratoScale;
     std::optional<double> driftCorrection;
@@ -53,6 +57,12 @@ struct ResolvedNote {
     int noteIndex = -1;
     double targetCents = 0.0;      ///< Where the note centre is going.
     int targetMidi = 0;
+    Spelling spelling;             ///< Written note (from the key).
+    double referenceCents = 0.0;   ///< Player's reference offset included in targetCents.
+    unsigned targetReasons = 0;    ///< TargetReason flags; 0 for explicit targets.
+    int scaleDegree = 0;           ///< 1..7 in the note's key, 0 if unknown.
+    int keyIndex = 0;              ///< Into CorrectionCurve::keys.
+    bool explicitTarget = false;   ///< Target set by the user (NoteEdit::targetCents).
     double centerShiftCents = 0.0; ///< Applied shift of the note centre.
     double amount = 1.0;
     double vibratoScale = 1.0;
@@ -66,6 +76,8 @@ struct CorrectionCurve {
     std::vector<float> shiftCents;   ///< Pitch shift to apply (0 = untouched).
     std::vector<float> formantCents; ///< Formant shift relative to the source (0 = formants preserved).
     std::vector<ResolvedNote> notes; ///< Parallel to analysis.notes.
+    std::vector<KeyContext> keys;    ///< Keys the targets were placed in (given or estimated).
+    bool keysEstimated = false;
 
     bool isIdentity() const;
 };

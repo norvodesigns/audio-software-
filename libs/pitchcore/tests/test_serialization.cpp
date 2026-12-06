@@ -68,6 +68,16 @@ TEST_CASE("Pitch edits round-trip through JSON", "[serialization]") {
     e.settings.transitionMs = 55;
     e.settings.preserveFormants = false;
     e.settings.formantShiftCents = -35;
+    e.settings.targets.style = TargetStyle::Fixed;
+    e.settings.targets.followPlayer = false;
+    e.settings.targets.withPiano = true;
+    KeyRegion k1;
+    k1.key.tonic = Spelling{'E', -1};
+    k1.key.minor = true;
+    KeyRegion k2;
+    k2.start = 96000;
+    k2.key.tonic = Spelling{'F', 1};
+    e.settings.targets.keys = {k1, k2};
     NoteEdit n;
     n.start = 12345;
     n.end = 67890;
@@ -87,7 +97,23 @@ TEST_CASE("Pitch edits round-trip through JSON", "[serialization]") {
     REQUIRE_FALSE(back.noteEdits[0].amount.has_value());
     REQUIRE(back.noteEdits[1].bypass);
     REQUIRE(back.settings.tuning.customOffsets[6] == 12.0);
+    REQUIRE(back.settings.targets.style == TargetStyle::Fixed);
+    REQUIRE_FALSE(back.settings.targets.followPlayer);
+    REQUIRE(back.settings.targets.withPiano);
+    REQUIRE(back.settings.targets.keys.size() == 2);
+    REQUIRE(back.settings.targets.keys[0].key.tonic.name() == "Eb");
+    REQUIRE(back.settings.targets.keys[0].key.minor);
+    REQUIRE(back.settings.targets.keys[1].start == 96000);
+    REQUIRE(back.settings.targets.keys[1].key.name() == "F# major");
     REQUIRE_FALSE(fromJson("{\"format\":\"pitchcore.edit\",\"settings\":{\"tuning\":{\"temperament\":\"nope\"}}}", back, &err));
+    REQUIRE_FALSE(fromJson("{\"format\":\"pitchcore.edit\",\"settings\":{\"targets\":{\"style\":\"nope\"}}}", back, &err));
+
+    // Documents without target settings get the defaults: adaptive targets on the player's reference, A=441.
+    REQUIRE(fromJson("{\"format\":\"pitchcore.edit\",\"version\":1}", back, &err));
+    REQUIRE(back.settings.targets.style == TargetStyle::Adaptive);
+    REQUIRE(back.settings.targets.followPlayer);
+    REQUIRE(back.settings.targets.keys.empty());
+    REQUIRE(back.settings.tuning.referenceHz == 441.0);
 }
 
 TEST_CASE("JSON is independent of the process locale", "[serialization]") {

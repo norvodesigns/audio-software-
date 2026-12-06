@@ -110,6 +110,62 @@ bool readTuning(const JsonValue& v, Tuning& t, std::string* error) {
     return true;
 }
 
+bool parseSpelling(const std::string& name, Spelling& out) {
+    if (name.empty()) return false;
+    const char letter = name[0];
+    if (letter < 'A' || letter > 'G') return false;
+    int acc = 0;
+    for (size_t i = 1; i < name.size(); ++i) {
+        if (name[i] == '#') acc += 1;
+        else if (name[i] == 'b') acc -= 1;
+        else if (name[i] == 'x') acc += 2;
+        else return false;
+    }
+    if (acc < -2 || acc > 2) return false;
+    out = Spelling{letter, acc};
+    return true;
+}
+
+void writeTargets(JsonWriter& w, const TargetSettings& t) {
+    w.key("targets");
+    w.beginObject();
+    w.field("style", t.style == TargetStyle::Fixed ? "fixed" : "adaptive");
+    w.field("followPlayer", t.followPlayer);
+    w.field("withPiano", t.withPiano);
+    w.beginArray("keys");
+    for (const auto& k : t.keys) {
+        w.beginObject();
+        w.field("start", static_cast<double>(k.start));
+        w.field("tonic", k.key.tonic.known() ? k.key.tonic.name() : std::string("C"));
+        w.field("minor", k.key.minor);
+        w.endObject();
+    }
+    w.endArray();
+    w.endObject();
+}
+
+bool readTargets(const JsonValue& v, TargetSettings& t, std::string* error) {
+    const std::string style = v.stringOr("style", "adaptive");
+    if (style == "adaptive") t.style = TargetStyle::Adaptive;
+    else if (style == "fixed") t.style = TargetStyle::Fixed;
+    else return setError(error, "Unknown target style '" + style + "'");
+    t.followPlayer = v.boolOr("followPlayer", t.followPlayer);
+    t.withPiano = v.boolOr("withPiano", t.withPiano);
+    t.keys.clear();
+    if (const JsonValue* keys = v.find("keys")) {
+        if (keys->type != JsonValue::Type::Array) return setError(error, "Target keys must be an array");
+        for (const auto& kv : keys->array) {
+            KeyRegion r;
+            r.start = static_cast<SampleIndex>(kv.numberOr("start", 0));
+            if (!parseSpelling(kv.stringOr("tonic", "C"), r.key.tonic))
+                return setError(error, "Unknown key tonic '" + kv.stringOr("tonic", "") + "'");
+            r.key.minor = kv.boolOr("minor", false);
+            t.keys.push_back(r);
+        }
+    }
+    return true;
+}
+
 void optionalField(JsonWriter& w, const char* key, const std::optional<double>& v) {
     if (v) w.field(key, *v);
 }
@@ -303,6 +359,7 @@ std::string toJson(const PitchEdit& e) {
     w.key("settings");
     w.beginObject();
     writeTuning(w, s.tuning);
+    writeTargets(w, s.targets);
     w.field("amount", s.amount);
     w.field("vibratoScale", s.vibratoScale);
     w.field("driftCorrection", s.driftCorrection);
@@ -343,6 +400,8 @@ bool fromJson(const std::string& json, PitchEdit& out, std::string* error) {
         auto& cs = e.settings;
         if (const JsonValue* t = s->find("tuning"))
             if (!readTuning(*t, cs.tuning, error)) return false;
+        if (const JsonValue* t = s->find("targets"))
+            if (!readTargets(*t, cs.targets, error)) return false;
         cs.amount = s->numberOr("amount", cs.amount);
         cs.vibratoScale = s->numberOr("vibratoScale", cs.vibratoScale);
         cs.driftCorrection = s->numberOr("driftCorrection", cs.driftCorrection);

@@ -2,6 +2,7 @@
 #include <complex>
 
 #include "Fft.h"
+#include "TestEdits.h"
 #include "TestSignals.h"
 
 using namespace pitchcore;
@@ -84,7 +85,7 @@ double logSpectralDistance(const std::vector<float>& a, const std::vector<float>
 TEST_CASE("Zero correction leaves audio untouched", "[render]") {
     const auto s = synthViolin({note(0.1, 0.8, 6930)}, 1.0);
     const auto a = analyze(s.ptrs().data(), 1, s.numSamples(), s.sampleRate);
-    PitchEdit edit;
+    PitchEdit edit = equalTemperedEdit();
     edit.enabled = false;
     const auto r = renderFull(s, a, edit);
     REQUIRE(r.channels[0] == s.channels[0]);
@@ -97,8 +98,7 @@ TEST_CASE("Corrected notes land on target and keep their vibrato", "[render]") {
     const auto s = synthViolin(notes, 3.0);
     const auto a = analyze(s.ptrs().data(), 1, s.numSamples(), s.sampleRate);
     REQUIRE(a.notes.size() == played.size());
-    PitchEdit edit;
-    edit.settings.tuning.referenceHz = 440.0;
+    PitchEdit edit = equalTemperedEdit();
     const auto r = renderFull(s, a, edit);
     REQUIRE(r.channels[0].size() == s.channels[0].size());
     const auto b = reanalyze(r, s.sampleRate);
@@ -126,7 +126,7 @@ TEST_CASE("Large shifts are accurate at all common sample rates", "[render]") {
         const auto s = synthViolin({note(0.1, 0.8, 6600), note(1.0, 0.8, 7600)}, 2.0, opt);
         const auto a = analyze(s.ptrs().data(), 1, s.numSamples(), s.sampleRate);
         REQUIRE(a.notes.size() == 2);
-        PitchEdit edit;
+        PitchEdit edit = equalTemperedEdit();
         NoteEdit up, down;
         up.start = a.notes[0].start;
         up.end = a.notes[0].end;
@@ -148,7 +148,7 @@ TEST_CASE("Formants (violin body resonances) stay put when pitch moves", "[rende
     const auto s = synthViolin({note(0.05, 1.9, 6700, 0.0, 0.0)}, 2.0);
     const auto a = analyze(s.ptrs().data(), 1, s.numSamples(), s.sampleRate);
     REQUIRE(a.notes.size() == 1);
-    PitchEdit edit;
+    PitchEdit edit = equalTemperedEdit();
     NoteEdit e;
     e.start = a.notes[0].start;
     e.end = a.notes[0].end;
@@ -185,8 +185,7 @@ TEST_CASE("Formants (violin body resonances) stay put when pitch moves", "[rende
 TEST_CASE("Vibrato depth can be reduced in the audio", "[render]") {
     const auto s = synthViolin({note(0.1, 1.6, 7100, 5.5, 32.0)}, 1.8);
     const auto a = analyze(s.ptrs().data(), 1, s.numSamples(), s.sampleRate);
-    PitchEdit edit;
-    edit.settings.tuning.referenceHz = 440.0;  // the synthetic note is exactly A440-based
+    PitchEdit edit = equalTemperedEdit();
     edit.settings.vibratoScale = 0.5;
     const auto r = renderFull(s, a, edit);
     const auto b = reanalyze(r, s.sampleRate);
@@ -204,8 +203,7 @@ TEST_CASE("Stereo: every channel gets the same edit and the image is kept", "[re
     opt.reverbMix = 0.25;
     const auto s = synthViolin({note(0.1, 0.9, 6935), note(1.1, 0.9, 7262)}, 2.4, opt);
     const auto a = analyze(s.ptrs().data(), 2, s.numSamples(), s.sampleRate);
-    PitchEdit edit;
-    edit.settings.tuning.referenceHz = 440.0;
+    PitchEdit edit = equalTemperedEdit();
     const auto r = renderFull(s, a, edit);
     // Inter-channel delay of the corrected output (cross-correlation peak) is unchanged.
     auto lagOf = [](const std::vector<float>& l, const std::vector<float>& rr) {
@@ -249,7 +247,7 @@ TEST_CASE("Any sub-range renders identically to the full render", "[render]") {
     notes.push_back(note(2.0, 0.6, 6970));
     const auto s = synthViolin(notes, 2.9, opt);
     const auto a = analyze(s.ptrs().data(), 2, s.numSamples(), s.sampleRate);
-    PitchEdit edit;
+    PitchEdit edit = equalTemperedEdit();
     const auto curve = buildCorrectionCurve(a, edit);
     const auto full = renderFull(s, a, edit);
     const SampleIndex ranges[][2] = {{0, 1000}, {24000, 4800}, {50000, 30000}, {93000, 20000}, {101234, 5}, {130000, 9000}};
@@ -269,7 +267,7 @@ TEST_CASE("Editing one note only changes a bounded region", "[render]") {
     const auto s = synthViolin({note(0.1, 0.6, 6930), note(1.0, 0.6, 7080), note(1.9, 0.6, 7215)}, 2.8);
     const auto a = analyze(s.ptrs().data(), 1, s.numSamples(), s.sampleRate);
     REQUIRE(a.notes.size() == 3);
-    PitchEdit edit;
+    PitchEdit edit = equalTemperedEdit();
     const auto before = buildCorrectionCurve(a, edit);
     NoteEdit e;
     e.start = a.notes[1].start;
@@ -300,8 +298,7 @@ TEST_CASE("Correction sounds like the in-tune performance", "[render]") {
     const auto played = make({6928, 7085, 7238, 7180});
     const auto ideal = make({6900, 7100, 7200, 7200});
     const auto a = analyze(played.ptrs().data(), 1, played.numSamples(), played.sampleRate);
-    PitchEdit edit;
-    edit.settings.tuning.referenceHz = 440.0;
+    PitchEdit edit = equalTemperedEdit();
     const auto r = renderFull(played, a, edit);
     const double before = logSpectralDistance(ideal.channels[0], played.channels[0], 5000, played.sampleRate);
     const double after = logSpectralDistance(ideal.channels[0], r.channels[0], 5000, played.sampleRate);
@@ -312,8 +309,7 @@ TEST_CASE("Correction sounds like the in-tune performance", "[render]") {
 TEST_CASE("No clicks at note joins", "[render]") {
     const auto s = synthViolin(legatoLine({6930, 7065, 7228}, 0.5, 6.0, 20.0, 0.02, 0.1), 1.8);
     const auto a = analyze(s.ptrs().data(), 1, s.numSamples(), s.sampleRate);
-    PitchEdit edit;
-    edit.settings.tuning.referenceHz = 440.0;
+    PitchEdit edit = equalTemperedEdit();
     const auto r = renderFull(s, a, edit);
     // High-frequency energy (second difference) of the output never spikes above the input's.
     auto hf = [](const std::vector<float>& x, size_t at, size_t len) {
@@ -337,7 +333,7 @@ TEST_CASE("No clicks at note joins", "[render]") {
 TEST_CASE("Render reports progress and can be cancelled", "[render]") {
     const auto s = synthViolin({note(0.1, 2.5, 6930)}, 2.7);
     const auto a = analyze(s.ptrs().data(), 1, s.numSamples(), s.sampleRate);
-    PitchEdit edit;
+    PitchEdit edit = equalTemperedEdit();
     std::vector<float> out(static_cast<size_t>(s.numSamples()));
     float* po[1] = {out.data()};
     double last = -1;

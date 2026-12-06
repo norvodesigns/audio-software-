@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "TestEdits.h"
 #include "TestSignals.h"
 
 using namespace pitchcore;
@@ -49,8 +50,7 @@ std::vector<int> noteFrames(const Analysis& a, const Note& n, double trimSeconds
 TEST_CASE("Correction moves note centres to the tuning and keeps the vibrato", "[correction]") {
     const auto f = outOfTune();
     REQUIRE(f.a.notes.size() == 4);
-    PitchEdit edit;
-    edit.settings.tuning.referenceHz = 440.0;
+    PitchEdit edit = equalTemperedEdit();
     const auto curve = buildCorrectionCurve(f.a, edit);
     const int expected[4] = {69, 71, 74, 73};
     for (size_t i = 0; i < 4; ++i) {
@@ -68,8 +68,7 @@ TEST_CASE("Correction moves note centres to the tuning and keeps the vibrato", "
 
 TEST_CASE("Amount, tolerance, bypass and explicit targets", "[correction]") {
     const auto f = outOfTune();
-    PitchEdit edit;
-    edit.settings.tuning.referenceHz = 440.0;  // deviations below are measured against A440
+    PitchEdit edit = equalTemperedEdit();
     edit.settings.amount = 0.5;
     auto curve = buildCorrectionCurve(f.a, edit);
     for (size_t i = 0; i < 4; ++i)
@@ -119,7 +118,7 @@ TEST_CASE("Vibrato depth and drift can be scaled independently of the centre", "
     const auto a = analyze(s.ptrs().data(), 1, s.numSamples(), s.sampleRate);
     REQUIRE(a.notes.size() == 1);
 
-    PitchEdit edit;
+    PitchEdit edit = equalTemperedEdit();
     edit.settings.vibratoScale = 0.5;
     edit.settings.driftCorrection = 1.0;
     const auto corrected = correctedPitchCurve(a, edit);
@@ -146,7 +145,7 @@ TEST_CASE("Vibrato depth and drift can be scaled independently of the centre", "
 
 TEST_CASE("Legato transitions are smoothed, rests fade the correction out", "[correction]") {
     const auto f = outOfTune();
-    PitchEdit edit;
+    PitchEdit edit = equalTemperedEdit();
     edit.settings.transitionMs = 40.0;
     const auto curve = buildCorrectionCurve(f.a, edit);
     // Steepest frame-to-frame change of the shift is bounded by a raised cosine over the transition.
@@ -166,7 +165,7 @@ TEST_CASE("Legato transitions are smoothed, rests fade the correction out", "[co
 
 TEST_CASE("Edits survive re-analysis because they are keyed by sample range", "[correction]") {
     const auto f = outOfTune();
-    PitchEdit edit;
+    PitchEdit edit = equalTemperedEdit();
     NoteEdit e;
     e.start = f.a.notes[1].start;
     e.end = f.a.notes[1].end;

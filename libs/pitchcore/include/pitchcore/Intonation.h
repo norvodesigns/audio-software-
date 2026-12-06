@@ -108,6 +108,12 @@ struct NoteAssessment {
     PitchMeasurement measured;
     Judgement judgement;
     double suggestedShiftCents = 0.0;  ///< Shift that would put the note on target.
+    /// Context assessment (NoteTargets.h) only: deviation from the target at the nominal reference A,
+    /// the player's reference offset at this note, and why the target sits where it does.
+    double absoluteDeviationCents = 0.0;
+    double referenceCents = 0.0;
+    unsigned targetReasons = 0;  ///< TargetReason flags.
+    int scaleDegree = 0;         ///< 1..7 in the note's key, 0 if unknown.
 };
 
 struct IntonationOptions {
