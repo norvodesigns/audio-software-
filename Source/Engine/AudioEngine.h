@@ -61,6 +61,10 @@ public:
     /** Starts recording on all armed tracks from the current position. */
     juce::Result record();
 
+    /** Checks everything record() needs except a saved session: an open device at the session's
+        rate and at least one armed track. */
+    juce::Result canRecord();
+
     /** Current playhead (audio thread updates it; safe from any thread). */
     SampleTime getPosition() const noexcept { return position.load (std::memory_order_relaxed); }
     void setPosition (SampleTime newPosition);
@@ -143,10 +147,18 @@ private:
     class Prefetcher;
 
     // ValueTree::Listener
-    void valueTreePropertyChanged (juce::ValueTree&, const juce::Identifier&) override { triggerAsyncUpdate(); }
-    void valueTreeChildAdded (juce::ValueTree&, juce::ValueTree&) override                { triggerAsyncUpdate(); }
-    void valueTreeChildRemoved (juce::ValueTree&, juce::ValueTree&, int) override          { triggerAsyncUpdate(); }
-    void valueTreeChildOrderChanged (juce::ValueTree&, int, int) override                  { triggerAsyncUpdate(); }
+    // UI state (zoom, take notes...) never affects audio, so it doesn't trigger a graph rebuild.
+    static bool isUiState (const juce::ValueTree& t)
+    {
+        for (auto p = t; p.isValid(); p = p.getParent())
+            if (p.hasType (ids::UI_STATE))
+                return true;
+        return false;
+    }
+    void valueTreePropertyChanged (juce::ValueTree& t, const juce::Identifier&) override { if (! isUiState (t)) triggerAsyncUpdate(); }
+    void valueTreeChildAdded (juce::ValueTree& p, juce::ValueTree& c) override           { if (! isUiState (p) && ! c.hasType (ids::UI_STATE)) triggerAsyncUpdate(); }
+    void valueTreeChildRemoved (juce::ValueTree& p, juce::ValueTree& c, int) override    { if (! isUiState (p) && ! c.hasType (ids::UI_STATE)) triggerAsyncUpdate(); }
+    void valueTreeChildOrderChanged (juce::ValueTree& p, int, int) override              { if (! isUiState (p)) triggerAsyncUpdate(); }
     void valueTreeRedirected (juce::ValueTree&) override                                   { triggerAsyncUpdate(); }
 
     void handleAsyncUpdate() override;   // rebuilds and publishes the render graph

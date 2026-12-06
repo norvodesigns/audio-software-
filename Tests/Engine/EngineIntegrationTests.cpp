@@ -271,6 +271,12 @@ TEST_CASE ("Recording needs armed tracks and a matching sample rate", "[engine][
     StudioFixture f;
     CHECK (f.ws->startRecording().failed()); // nothing armed
 
+    // A refused recording in an untitled session doesn't create a project folder.
+    f.ws->newUntitledSession (96000.0);
+    CHECK (f.ws->startRecording().failed());
+    CHECK_FALSE (f.ws->sessionHasFile());
+    REQUIRE (f.ws->newSession (f.tmp.folder, "Retry", 96000.0).wasOk());
+
     const auto track = f.ops().addTrack ("Violin", 1, 0);
     f.ops().setTrackArmed (track, true);
 

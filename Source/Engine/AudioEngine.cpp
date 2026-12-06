@@ -272,22 +272,13 @@ juce::Result AudioEngine::record()
     if (session->getFile() == juce::File())
         return juce::Result::fail ("Save the session before recording, so the takes have a project folder.");
 
-    auto* device = deviceManager.getCurrentAudioDevice();
-    if (device == nullptr)
-        return juce::Result::fail ("No audio device is open. Choose your interface in Audio Settings.");
-
-    syncWithSession();
-
-    if (rateMismatch.load())
-        return juce::Result::fail ("The audio device sample rate doesn't match the session. Change it in Audio Settings.");
+    if (auto r = canRecord(); r.failed())
+        return r;
 
     std::vector<TrackData> armed;
     for (auto& t : session->getTracks())
         if (t.armed)
             armed.push_back (t);
-
-    if (armed.empty())
-        return juce::Result::fail ("Arm at least one track to record.");
 
     auto audioFolder = session->getAudioFolder();
     if (auto r = audioFolder.createDirectory(); r.failed())
@@ -348,6 +339,28 @@ juce::Result AudioEngine::record()
     state = TransportState::recording;
     sendChangeMessage();
     return juce::Result::ok();
+}
+
+juce::Result AudioEngine::canRecord()
+{
+    JUCE_ASSERT_MESSAGE_THREAD
+
+    if (session == nullptr || editOps == nullptr)
+        return juce::Result::fail ("No session is open.");
+
+    if (deviceManager.getCurrentAudioDevice() == nullptr)
+        return juce::Result::fail ("No audio device is open. Choose your interface in Audio Settings.");
+
+    syncWithSession();
+
+    if (rateMismatch.load())
+        return juce::Result::fail ("The audio device sample rate doesn't match the session. Change it in Audio Settings.");
+
+    for (auto& t : session->getTracks())
+        if (t.armed)
+            return juce::Result::ok();
+
+    return juce::Result::fail ("Arm at least one track to record.");
 }
 
 void AudioEngine::waitForAudioCallbacks (int count)

@@ -271,6 +271,10 @@ void Workspace::timerCallback()
 //==============================================================================
 juce::Result Workspace::startRecording()
 {
+    // Check the device and armed tracks first, so a refused recording doesn't create a project folder.
+    if (auto r = engine->canRecord(); r.failed())
+        return r;
+
     if (auto r = ensureSessionHasFile(); r.failed())
         return r;
 
