@@ -163,6 +163,56 @@ void centreCurve(const Analysis& A, const AnalysisSettings& S, const std::vector
     }
 }
 
+// Vibrato also swings the level through the body resonances, often by several dB, and the swing
+// can be steep. Such a dip comes back every vibrato cycle: true when the vibrato excursion
+// (pitch minus its vibrato-free centre) around frame i is clear and an equally deep dip lies one
+// vibrato period before or after i.
+bool vibratoDipRecurs(const Analysis& A, const std::vector<double>& p, const std::vector<double>& c, int s0, int s1,
+                      int i, int w, int lastSplit, double tolDb) {
+    const int lo = std::max(s0, i - 2 * w), hi = std::min(s1 - 1, i + 2 * w);
+    // Vibrato period from the autocorrelation of the excursion; it must be clearly periodic.
+    std::vector<double> v;
+    v.reserve(static_cast<size_t>(hi - lo + 1));
+    double vv = 0.0;
+    for (int k = lo; k <= hi; ++k) {
+        const double e = p[static_cast<size_t>(k)] - c[static_cast<size_t>(k)];
+        v.push_back(isNaN(e) ? 0.0 : e);
+        vv += v.back() * v.back();
+    }
+    const int len = static_cast<int>(v.size());
+    if (len < 8 || std::sqrt(vv / len) < 5.0) return false;
+    const double fps = A.sampleRate / A.hopSize;
+    const int minLag = std::max(2, static_cast<int>(fps / 8.5)), maxLag = std::min(len / 2, static_cast<int>(fps / 4.5));
+    double best = 0.0;
+    int bestLag = 0;
+    for (int L = minLag; L <= maxLag; ++L) {
+        double xy = 0.0, xx = 0.0, yy = 0.0;
+        for (int k = 0; k + L < len; ++k) {
+            xy += v[static_cast<size_t>(k)] * v[static_cast<size_t>(k + L)];
+            xx += v[static_cast<size_t>(k)] * v[static_cast<size_t>(k)];
+            yy += v[static_cast<size_t>(k + L)] * v[static_cast<size_t>(k + L)];
+        }
+        const double r = xx > 0.0 && yy > 0.0 ? xy / std::sqrt(xx * yy) : 0.0;
+        if (r > best) {
+            best = r;
+            bestLag = L;
+        }
+    }
+    // A clear peak strictly inside the vibrato range (4.5 to 8.5 Hz).
+    if (best < 0.6 || bestLag <= minLag || bestLag >= maxLag) return false;
+    const float ri = A.frames[static_cast<size_t>(i)].rmsDb;
+    const int P = bestLag, slack = std::max(1, P / 5);
+    for (int side = -1; side <= 1; side += 2) {
+        const int centre = i + side * P;
+        float m = 1e9f;
+        // (The previous re-articulation is a note boundary, not a vibrato dip.)
+        for (int k = centre - slack; k <= centre + slack; ++k)
+            if (k >= s0 && k < s1 && std::abs(k - lastSplit) > slack) m = std::min(m, A.frames[static_cast<size_t>(k)].rmsDb);
+        if (m <= ri + tolDb) return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 void framesOf(const Analysis& A, SampleIndex start, SampleIndex end, int& first, int& last) {
@@ -383,13 +433,20 @@ void segmentNotes(Analysis& A, const AnalysisSettings& S) {
             const int refWindow = framesFor(A, 0.2);
             float runPeak = -200.0f;
             for (int i = a; i < b; ++i) runPeak = std::max(runPeak, A.frames[static_cast<size_t>(i)].rmsDb);
-            int segStart = a, pendingStart = -1;
+            // refStart: where the current pitch began. It differs from segStart when the segment
+            // opened with a head too short to be a note (a scoop, or a few octave-error frames).
+            int segStart = a, refStart = a, pendingStart = -1;
             double pendingLevel = 0.0;
+            // Median of the recent centre: the first frames of a next note (a slow legato change)
+            // must not pull the reference towards it before the change is recognised.
+            std::vector<double> window;
             auto reference = [&](int upTo) {
-                const int from = std::max(segStart, upTo - refWindow);
-                double sum = 0.0;
-                for (int k = from; k < upTo; ++k) sum += c[static_cast<size_t>(k)];
-                return upTo > from ? sum / (upTo - from) : c[static_cast<size_t>(segStart)];
+                const int from = std::max(refStart, upTo - refWindow);
+                if (upTo <= from) return c[static_cast<size_t>(refStart)];
+                window.assign(c.begin() + from, c.begin() + upTo);
+                const auto m = window.begin() + static_cast<long>(window.size() / 2);
+                std::nth_element(window.begin(), m, window.end());
+                return *m;
             };
             for (int i = a + 1; i < b; ++i) {
                 const double ci = c[static_cast<size_t>(i)];
@@ -418,6 +475,7 @@ void segmentNotes(Analysis& A, const AnalysisSettings& S) {
                         bounds.push_back(j);
                         segStart = j;
                     }
+                    refStart = j;
                     pendingStart = -1;
                 }
             }
@@ -461,9 +519,12 @@ void segmentNotes(Analysis& A, const AnalysisSettings& S) {
                     rise -= ri;
                     const auto& fi = A.frames[static_cast<size_t>(i)];
                     const float depth = std::min(before - ri, after - ri);
-                    const bool disturbed = fi.voicedProb < 0.6f * vpAround || fi.aperiodicity > apAround + 0.08f ||
-                                           rise >= S.rearticulationDipDb || depth >= 2.0 * S.rearticulationDipDb;
-                    if (depth >= S.rearticulationDipDb && disturbed && i - last >= minNote) {
+                    // A quick rise alone is weaker evidence: a steep vibrato level swing looks alike.
+                    const bool disturbed = fi.voicedProb < 0.5f * vpAround || fi.aperiodicity > apAround + 0.12f ||
+                                           depth >= 2.0 * S.rearticulationDipDb;
+                    const bool attack = rise >= S.rearticulationDipDb;
+                    if (depth >= S.rearticulationDipDb && i - last >= minNote &&
+                        (disturbed || (attack && !vibratoDipRecurs(A, p, c, s0, s1, i, w, last, 0.5 * S.rearticulationDipDb)))) {
                         all.push_back(i);
                         last = i;
                         i += minNote - 1;

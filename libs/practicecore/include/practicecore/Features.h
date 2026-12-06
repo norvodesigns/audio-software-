@@ -33,6 +33,7 @@ struct Features {
     std::vector<float> onset;     ///< 0..1 onset strength (spectral flux, pitch change, bow-change dips).
     std::vector<float> f0Cents;   ///< From the pitch track, NaN where unvoiced.
     std::vector<float> voiced;    ///< Voicing probability 0..1 from the pitch track.
+    std::vector<float> secondCents;///< Second pitch where the pitch track hears a double stop, else NaN.
 
     const float* salienceAt(int frame) const { return salience.data() + static_cast<size_t>(frame) * numPitches; }
     SampleIndex frameSample(int frame) const { return static_cast<SampleIndex>(frame) * hop; }

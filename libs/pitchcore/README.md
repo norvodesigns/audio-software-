@@ -25,7 +25,7 @@ auto arrows = assessNotes(analysis, edit.settings.tuning, edit.settings.targets)
 | Stage | Header | Notes |
 |---|---|---|
 | Pitch tracking | `Analyzer.h` | Probabilistic YIN with an FFT difference function, sub-sample period refinement (windowed sinc), Viterbi HMM over 20-cent bins with fixed-lag decoding (bounded memory for hour-long takes), silence gate, harmonic refinement from upper partials (reduces the pull of the previous note's reverb), sub-octave check (a higher note ringing in the room can make the tracker lock an octave low), and a spectral check of every voiced frame (`Polyphony.cpp`): a second note's partials (double stop), a track at a third or fifth of the played pitch, or at the common subharmonic of two notes (fifths, fourths, thirds), and loud frames left unvoiced because two notes have no common period in range (open D + A). |
-| Note segmentation | `Analyzer.h` | Works on a vibrato-free centre curve (cycle-synchronous averaging), so vibrato, slow drift and legato never split or merge notes. Bow-change re-articulations (level dip with a fast new attack), repeated notes, glides, trills (steep alternation is told apart from vibrato, so each trill note is its own note). Per note: perceived centre, vibrato rate/depth, drift, confidence, `secondCents` for double stops, `correctable` (false for double stops and unreliable notes). A string left ringing under the next note, and the brief overlap of two notes in a legato change, are not reported as double stops. `splitNote` / `mergeWithNext` for the editor. |
+| Note segmentation | `Analyzer.h` | Works on a vibrato-free centre curve (cycle-synchronous averaging), so vibrato, slow drift and legato never split or merge notes. Bow-change re-articulations (level dip with a fast new attack; a dip that recurs with every vibrato cycle is the vibrato), repeated notes, glides, trills (steep alternation is told apart from vibrato, so each trill note is its own note). Per note: perceived centre, vibrato rate/depth, drift, confidence, `secondCents` for double stops, `correctable` (false for double stops and unreliable notes). A string left ringing under the next note, and the brief overlap of two notes in a legato change, are not reported as double stops. `splitNote` / `mergeWithNext` for the editor. |
 | Targets | `NoteTargets.h`, `TargetModel.h` | Where each note *should* be. Adaptive (default): written note from the player's reference, key estimated from the notes with modulations (or set by the user), spelling from the key, then one least-squares solve over melodic (expressive) interval sizes, just intervals between simultaneous notes, open-string resonance and scale-degree tendencies (raised leading tones), starting from A = 441. With `followPlayer` (default) targets ride on the player's own slowly drifting reference, so notes are judged and corrected against each other rather than against a fixed A. Fixed: any `Tuning` (equal, Pythagorean, just, meantone, Werckmeister, Kirnberger, Vallotti, Young, Scala). |
 | Intonation | `Intonation.h`, `NoteTargets.h` | One rule for the editor arrows and the Practice view: in tune <= 8 c, noticeable <= 20 c, clearly out above, uncertain for short or low-confidence notes (tolerance widens for short notes). Summaries by pitch class, register and time window with a `systematic` flag. |
 | Correction | `Correction.h` | Per-frame curve: note centres move by `amount` toward the target, natural vibrato kept (`vibratoScale` 0..2), optional drift flattening, hold/ramp into rests, per-note overrides keyed by sample range (survive re-analysis). Between legato notes the correction changes only while the played pitch itself moves from one note to the next (finger change, slide, shift), so editing one note never moves the stable part of its neighbour, even in 65 ms trill notes; repeated notes cross-fade inside the bow change (20 ms). Double stops are left alone unless the user sets a target. |
@@ -51,7 +51,7 @@ auto arrows = assessNotes(analysis, edit.settings.tuning, edit.settings.targets)
 
 ## Validation
 
-`tests/` (Catch2, 74 cases) use synthetic violin tones with exact ground truth: additive bowed-string
+`tests/` (Catch2, 75 cases) use synthetic violin tones with exact ground truth: additive bowed-string
 source, natural vibrato with jitter, body resonances, bow noise, hall reverb, stereo microphones and
 noise. Highlights: sine pitch error below 0.3 c; reverberant stereo violin median error below 4 c
 with no more than 1 % gross errors; corrected notes land within 2.5 c of target with vibrato kept;
@@ -89,13 +89,16 @@ Since v0.1 (same scripts, per detected note of 100 ms or more; score alignments 
 
 | Recording | Pitch matches score | Octave errors | Repeated notes found | Double stops found / single notes flagged |
 |---|---|---|---|---|
-| Garner, Allemanda Double | 90.1 -> 92.1 % | 4.4 -> 0.7 % | 1/3 -> 3/3 | - / 3.8 % |
-| Garner, Corrente | 92.8 -> 92.1 % | 3.7 -> 1.0 % | 4/4 -> 4/4 | - / 3.0 % |
-| Garner, Allemanda (chords) | 83.8 -> 85.6 % | 4.9 -> 2.0 % | 4/7 -> 5/7 | 41 % / 1.4 % |
-| Garner, Tempo di Borea Double | 89.4 -> 90.7 % | 3.1 -> 1.6 % | 3/4 -> 3/4 | 38 % / 1.7 % |
-| Telmanyi, Preludio BWV 1006 | 77.2 -> 78.9 % | 4.7 -> 2.5 % | 35/61 -> 47/61 | 4/6 / 7.7 % |
-| Telmanyi, Menuet II | 76.8 -> 83.1 % | 4.3 -> 2.6 % | 15/17 -> 15/17 | 42 % / 3.3 % |
-| Telmanyi, Gigue | 90.7 -> 91.7 % | 1.7 -> 0.9 % | 9/12 -> 10/12 | - / 3.0 % |
+| Garner, Allemanda Double | 90.1 -> 92.7 % | 4.4 -> 0.8 % | 1/3 -> 3/3 | - / 3.1 % |
+| Garner, Corrente | 92.8 -> 92.3 % | 3.7 -> 1.3 % | 4/4 -> 4/4 | - / 3.3 % |
+| Garner, Allemanda (chords) | 83.8 -> 85.9 % | 4.9 -> 2.2 % | 4/7 -> 4/7 | 42 % / 1.4 % |
+| Garner, Tempo di Borea Double | 89.4 -> 90.7 % | 3.1 -> 1.4 % | 3/4 -> 3/4 | 3/12 / 2.1 % |
+| Telmanyi, Preludio BWV 1006 | 77.2 -> 80.0 % | 4.7 -> 2.9 % | 35/61 -> 44/61 | 2/4 / 6.7 % |
+| Telmanyi, Menuet II | 76.8 -> 83.6 % | 4.3 -> 2.4 % | 15/17 -> 15/17 | 44 % / 3.3 % |
+| Telmanyi, Gigue | 90.7 -> 93.7 % | 1.7 -> 0.7 % | 9/12 -> 10/12 | - / 2.6 % |
+
+Extra splits inside one written note are down to 4-16 per minute, from 7-24 (level dips that come
+back with every vibrato cycle are no longer taken for bow changes).
 
 Most single notes flagged as double stops really have a second string sounding (bariolage on an
 open string, notes left to ring in implied polyphony); they are left uncorrected by default.
@@ -129,7 +132,7 @@ project (`-DPITCHCORE_BUILD_TOOLS=ON` otherwise).
   note and report the pair as one double-stop note (split it with `splitNote` to edit).
 - In a very reverberant hall a note boundary can be reported up to ~50 ms late while the previous
   note still dominates the room.
-- About 1-2.5 % of notes in reverberant recordings are still tracked an octave off when a ringing
+- About 1-3 % of notes in reverberant recordings are still tracked an octave off when a ringing
   earlier note makes the waveform genuinely ambiguous (was 3-5 % in v0.1).
 - Within a corrected legato phrase, grains may sit up to half a period from their original
   position (inaudible; there is no timing drift).

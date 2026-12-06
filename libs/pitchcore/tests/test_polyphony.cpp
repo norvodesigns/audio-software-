@@ -54,6 +54,8 @@ TEST_CASE("Double stops are detected with both pitches", "[polyphony]") {
         const Note& d = a.notes[1];
         REQUIRE(d.isDoubleStop());
         REQUIRE_FALSE(d.correctable);
+        // The whole double stop, not just its start (the tracker can lose an open-string fifth).
+        REQUIRE(d.length() > 0.7 * s.sampleRate);
         const double lo = std::min(d.centerCents, d.secondCents), hi = std::max(d.centerCents, d.secondCents);
         REQUIRE(std::abs(lo - p[0]) < 12.0);
         REQUIRE(std::abs(hi - p[1]) < 12.0);

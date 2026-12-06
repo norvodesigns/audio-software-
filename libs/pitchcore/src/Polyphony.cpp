@@ -289,7 +289,8 @@ void detectDoubleStops(const float* x, std::int64_t n, double sampleRate, int ho
         }
     }
     // Rescued runs need at least 100 ms of consistent pitches, and must not just continue the
-    // note before them (its reverb or a noisy bow change).
+    // single note before them (its reverb or a noisy bow change). Continuing the same double stop
+    // (the tracker lost it part-way) is fine.
     const int minRun = std::max(2, static_cast<int>(std::lround(0.1 * sampleRate / hopSize)));
     for (int t = 0; t < T;) {
         if (rescued[static_cast<size_t>(t)] <= 0.0f) { ++t; continue; }
@@ -298,11 +299,17 @@ void detectDoubleStops(const float* x, std::int64_t n, double sampleRate, int ho
                std::abs(centsBetween(rescued[static_cast<size_t>(u)], rescued[static_cast<size_t>(u - 1)])) < 60.0)
             ++u;
         bool continues = false;
-        for (int k = t - 1; k >= std::max(0, t - minRun) && !continues; --k) {
+        for (int k = t - 1; k >= std::max(0, t - minRun); --k) {
             const float fk = f0[static_cast<size_t>(k)];
             if (fk <= 0.0f) continue;
-            const double r0 = rescued[static_cast<size_t>(t)];
-            continues = std::abs(centsBetween(fk, r0)) < 60.0 || std::abs(hzToCents(fk) - rescuedSecond[static_cast<size_t>(t)]) < 60.0;
+            const double ck = hzToCents(fk), main = hzToCents(rescued[static_cast<size_t>(t)]);
+            const double second = rescuedSecond[static_cast<size_t>(t)];
+            const bool onMain = std::abs(ck - main) < 60.0, onSecond = std::abs(ck - second) < 60.0;
+            const float prevSecond = secondCents[static_cast<size_t>(k)];
+            const double other = onMain ? second : main;
+            const bool samePair = !std::isnan(prevSecond) && std::abs(prevSecond - other) < 60.0;
+            continues = (onMain || onSecond) && !samePair;
+            break;
         }
         if (u - t >= minRun && !continues) {
             for (int k = t; k < u; ++k) {
