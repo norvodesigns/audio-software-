@@ -23,70 +23,32 @@ namespace
     }
 
    #if FERMATA_HAS_PITCHCORE
-    using Channels = std::vector<std::vector<float>>;
+    constexpr int chunk = 1 << 16;
 
-    juce::Result decode (const SourceReader& reader, int numChannels, SampleTime length, Job& job,
-                         float progressFrom, float progressTo, Channels& out)
+    /** Decodes a whole source into the channel average, as pitchcore::analyze() mixes it. */
+    juce::Result decodeMono (const SourceReader& reader, int numChannels, SampleTime length, Job& job,
+                             float progressFrom, float progressTo, std::vector<float>& mono)
     {
-        constexpr int block = 1 << 16;
-        out.assign ((size_t) numChannels, std::vector<float> ((size_t) length));
-        std::vector<float*> dest ((size_t) numChannels);
+        mono.assign ((size_t) length, 0.0f);
+        juce::AudioBuffer<float> block (numChannels, chunk);
+        const float g = 1.0f / static_cast<float> (numChannels);
 
-        for (SampleTime pos = 0; pos < length; pos += block)
+        for (SampleTime pos = 0; pos < length; pos += chunk)
         {
             if (job.cancelRequested.load())
                 return juce::Result::fail (cancelledMessage);
 
-            const int n = static_cast<int> (juce::jmin<SampleTime> (block, length - pos));
-            for (size_t ch = 0; ch < dest.size(); ++ch)
-                dest[ch] = out[ch].data() + pos;
-            reader.read (dest.data(), numChannels, pos, n);
+            const int n = static_cast<int> (juce::jmin<SampleTime> (chunk, length - pos));
+            reader.read (block.getArrayOfWritePointers(), numChannels, pos, n);
+            for (int ch = 0; ch < numChannels; ++ch)
+            {
+                const auto* src = block.getReadPointer (ch);
+                for (int i = 0; i < n; ++i)
+                    mono[(size_t) (pos + i)] += src[i] * g;
+            }
             job.progress = progressFrom + (progressTo - progressFrom) * static_cast<float> (pos + n) / static_cast<float> (length);
         }
         return juce::Result::ok();
-    }
-
-    template <typename T>
-    std::vector<T*> pointersTo (std::vector<std::vector<float>>& channels)
-    {
-        std::vector<T*> p;
-        for (auto& c : channels)
-            p.push_back (c.data());
-        return p;
-    }
-
-    bool writeFloatWav (const juce::File& file, double rate, const Channels& channels, SampleTime length)
-    {
-        if (! file.getParentDirectory().createDirectory())
-            return false;
-
-        juce::TemporaryFile temp (file);
-        {
-            std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (temp.getFile());
-            if (static_cast<juce::FileOutputStream*> (stream.get())->failedToOpen())
-                return false;
-
-            juce::WavAudioFormat wav;
-            auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}
-                                                           .withSampleRate (rate)
-                                                           .withNumChannels (static_cast<int> (channels.size()))
-                                                           .withBitsPerSample (32)
-                                                           .withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint));
-            if (writer == nullptr)
-                return false;
-
-            constexpr int block = 1 << 16;
-            std::vector<const float*> ptrs (channels.size());
-            for (SampleTime pos = 0; pos < length; pos += block)
-            {
-                const int n = static_cast<int> (juce::jmin<SampleTime> (block, length - pos));
-                for (size_t ch = 0; ch < channels.size(); ++ch)
-                    ptrs[ch] = channels[ch].data() + pos;
-                if (! writer->writeFromFloatArrays (ptrs.data(), static_cast<int> (ptrs.size()), n))
-                    return false;
-            }
-        }
-        return temp.overwriteTargetFileWithTemporary();
     }
 
     pitchcore::AnalysisSettings settingsFor (PitchService::Instrument instrument)
@@ -241,21 +203,20 @@ std::shared_ptr<Job> PitchService::analyse (Uid source, Instrument instrument, s
 
     auto work = [reader, channels, length, rate, settings, file, result] (Job& job) -> juce::Result
     {
-        Channels audio;
-        if (auto r = decode (*reader, channels, length, job, 0.0f, 0.3f, audio); r.failed())
+        std::vector<float> mono;
+        if (auto r = decodeMono (*reader, channels, length, job, 0.0f, 0.3f, mono); r.failed())
             return r;
-        const auto ptrs = pointersTo<const float> (audio);
 
         try
         {
             auto analysis = std::make_shared<pitchcore::Analysis> (
-                pitchcore::analyze (ptrs.data(), channels, length, rate, settings,
+                pitchcore::analyzeMono (mono.data(), length, rate, settings,
                                     [&job] (double f)
                                     {
                                         job.progress = 0.3f + 0.65f * static_cast<float> (f);
                                         return ! job.cancelRequested.load();
                                     }));
-            audio.clear();
+            mono = {};
 
             const auto bytes = pitchcore::toBinary (*analysis);
             if (! file.getParentDirectory().createDirectory())
@@ -503,18 +464,6 @@ void PitchService::startRender (Uid source)
         return fail ("The pitch edits can't be read: " + juce::String (parseError));
     edit.enabled = true;
 
-    auto curve = std::make_shared<pitchcore::CorrectionCurve> (pitchcore::buildCorrectionCurve (*analysis, edit));
-    if (curve->isIdentity())
-    {
-        // Nothing to change (e.g. every note already within tolerance): the original is the result.
-        setPitchCacheProperty (source, ids::renderedSource, 0);
-        setPitchCacheProperty (source, ids::renderedEditsHash, hash);
-        e.error = {};
-        finishRenderWaiters (source, juce::Result::ok());
-        sendChangeMessage();
-        return;
-    }
-
     const auto src = SourceData::fromTree (session->findSource (source));
     auto reader = sources.getReader (source);
     if (reader == nullptr)
@@ -525,25 +474,67 @@ void PitchService::startRender (Uid source)
     const auto rate = session->getSampleRate();
     const auto channels = src.numChannels;
     const auto length = src.length;
+    auto nothingToRender = std::make_shared<bool> (false);
     e.error = {};
 
-    auto work = [reader, analysis, curve, channels, length, rate, out] (Job& job) -> juce::Result
+    // Runs on the job queue: placing notes by key and interval takes tens of milliseconds on a long
+    // take, and the render streams in chunks so memory stays small however long the take is.
+    auto work = [reader, analysis, edit, channels, length, rate, out, nothingToRender] (Job& job) -> juce::Result
     {
-        Channels input, output;
-        if (auto r = decode (*reader, channels, length, job, 0.0f, 0.25f, input); r.failed())
-            return r;
-        output.assign ((size_t) channels, std::vector<float> ((size_t) length));
-        const auto in = pointersTo<const float> (input);
-        const auto dest = pointersTo<float> (output);
-
         try
         {
-            pitchcore::render (in.data(), channels, *analysis, *curve, 0, length, dest.data(),
-                               [&job] (double f)
-                               {
-                                   job.progress = 0.25f + 0.65f * static_cast<float> (f);
-                                   return ! job.cancelRequested.load();
-                               });
+            const auto curve = pitchcore::buildCorrectionCurve (*analysis, edit);
+            if (curve.isIdentity())
+            {
+                *nothingToRender = true; // every note already where it should be
+                return juce::Result::ok();
+            }
+
+            const pitchcore::PreparedRender prepared (*analysis, curve);
+
+            if (! out.getParentDirectory().createDirectory())
+                return juce::Result::fail ("Can't create " + out.getParentDirectory().getFullPathName());
+
+            juce::TemporaryFile temp (out);
+            {
+                std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (temp.getFile());
+                if (static_cast<juce::FileOutputStream*> (stream.get())->failedToOpen())
+                    return juce::Result::fail ("Can't write " + out.getFullPathName());
+
+                juce::WavAudioFormat wav;
+                auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}
+                                                               .withSampleRate (rate)
+                                                               .withNumChannels (channels)
+                                                               .withBitsPerSample (32)
+                                                               .withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint));
+                if (writer == nullptr)
+                    return juce::Result::fail ("Can't write " + out.getFullPathName());
+
+                juce::AudioBuffer<float> window, rendered (channels, chunk);
+
+                for (SampleTime pos = 0; pos < length; pos += chunk)
+                {
+                    if (job.cancelRequested.load())
+                        return juce::Result::fail (cancelledMessage);
+
+                    const auto n = juce::jmin<SampleTime> (chunk, length - pos);
+                    const auto need = prepared.requiredSourceRange (pos, n);
+                    const int windowLength = static_cast<int> (need.end - need.start);
+                    window.setSize (channels, juce::jmax (1, windowLength), false, false, true);
+                    reader->read (window.getArrayOfWritePointers(), channels, need.start, windowLength);
+
+                    prepared.render (window.getArrayOfReadPointers(), need.start, windowLength, channels,
+                                     pos, n, rendered.getArrayOfWritePointers());
+
+                    if (! writer->writeFromAudioSampleBuffer (rendered, 0, static_cast<int> (n)))
+                        return juce::Result::fail ("Can't write " + out.getFullPathName() + " (disk full?)");
+
+                    job.progress = static_cast<float> (pos + n) / static_cast<float> (length);
+                }
+            }
+
+            if (! temp.overwriteTargetFileWithTemporary())
+                return juce::Result::fail ("Can't write " + out.getFullPathName());
         }
         catch (const pitchcore::Cancelled&)
         {
@@ -554,18 +545,12 @@ void PitchService::startRender (Uid source)
             return juce::Result::fail ("Pitch rendering failed: " + juce::String (ex.what()));
         }
 
-        input.clear();
-        if (! writeFloatWav (out, rate, output, length))
-        {
-            out.deleteFile();
-            return juce::Result::fail ("Can't write " + out.getFullPathName());
-        }
         job.progress = 1.0f;
         return juce::Result::ok();
     };
 
     auto finished = [weak = juce::WeakReference<PitchService> (this), gen = generation, source, hash, out,
-                     channels, length, rate, name = src.name] (juce::Result r)
+                     channels, length, rate, name = src.name, nothingToRender] (juce::Result r)
     {
         auto* self = weak.get();
         if (self == nullptr || self->generation != gen || self->session == nullptr)
@@ -573,7 +558,17 @@ void PitchService::startRender (Uid source)
 
         auto& entry = self->entries[source];
 
-        if (r.wasOk())
+        if (r.wasOk() && *nothingToRender)
+        {
+            // The original is the result: playback keeps using it.
+            if (PitchState::hashEdits (self->session->getPitchState (source).edits) == hash)
+            {
+                self->setPitchCacheProperty (source, ids::renderedSource, 0);
+                self->setPitchCacheProperty (source, ids::renderedEditsHash, hash);
+            }
+            entry.error = {};
+        }
+        else if (r.wasOk())
         {
             // The render becomes a hidden source. Not undoable: it's a cache.
             juce::ValueTree s (ids::SOURCE);

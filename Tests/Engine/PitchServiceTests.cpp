@@ -102,10 +102,13 @@ TEST_CASE ("Pitch correction: analyse a take, correct it, play the corrected aud
     CHECK (analysisFile.existsAsFile());
     CHECK (analysisFile.getParentDirectory() == session.getAnalysisFolder());
 
-    // 2. Correct: snap to the tuning (A = 441). One undo step.
+    // 2. Correct: snap to the tuning (A = 441). One undo step. The render spans two chunks.
     auto edit = pitch.getEdit (source);
     CHECK_FALSE (edit.enabled);
     edit.enabled = true;
+    // Lock to A = 441 itself: this test is about the plumbing, not pitchcore's key/interval model.
+    edit.settings.targets.style = pitchcore::TargetStyle::Fixed;
+    edit.settings.targets.followPlayer = false;
     pitch.setEdit (source, edit, "Correct Pitch");
     CHECK (ops.getUndoDescription() == "Correct Pitch");
     CHECK (pitch.getState (source) == PitchService::State::rendering);
@@ -125,6 +128,19 @@ TEST_CASE ("Pitch correction: analyse a take, correct it, play the corrected aud
     const auto renderedFile = session.resolvePath (renderedSource.file);
     CHECK (renderedFile.getParentDirectory() == session.getAudioFolder().getChildFile ("Pitch"));
     CHECK (measuredCents (renderedFile) == Approx (pitchcore::hzToCents (441.0)).margin (3.0));
+
+    // The streamed, chunked render is bit-identical to rendering the whole take at once.
+    {
+        auto original = test::readWav (file);
+        auto whole = juce::AudioBuffer<float> (1, (int) length);
+        const auto curve = pitchcore::buildCorrectionCurve (*analysis, edit);
+        pitchcore::render (original.getArrayOfReadPointers(), 1, *analysis, curve, 0, length, whole.getArrayOfWritePointers());
+        auto streamed = test::readWav (renderedFile);
+        int differing = 0;
+        for (int i = 0; i < (int) length; ++i)
+            differing += streamed.getSample (0, i) != whole.getSample (0, i) ? 1 : 0;
+        CHECK (differing == 0);
+    }
 
     // 3. Playback uses the corrected audio, sample-aligned with the original clip.
     {

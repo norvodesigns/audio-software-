@@ -44,7 +44,8 @@ in when `libs/pitchcore` is present (`FERMATA_HAS_PITCHCORE`).
   the undo history.
 - `analyse()` runs on the job queue and writes `Analysis/<file>-<uid>.fpa`.
 - After an edit (300 ms debounce, or `renderNow()`), the corrected audio is rendered in the background to
-  `Audio/Pitch/` and added as a hidden source (`origin="rendered"`, `renderOf`, `editsHash`). The render is
+  `Audio/Pitch/` (streamed in chunks with pitchcore's `PreparedRender`, so memory stays small on long takes)
+  and added as a hidden source (`origin="rendered"`, `renderOf`, `editsHash`). The render is
   length-preserving and sample-aligned, so every clip, fade and crossfade of the original stays valid.
 - Playback substitutes the render only while correction is enabled **and** its hash matches the current edits,
   so a stale render is never heard; the original plays until the new render lands.
