@@ -206,6 +206,50 @@ TEST_CASE("Key estimation and spelling", "[target][key]") {
     REQUIRE(s[4].spelling.name() == "Bb");
 }
 
+TEST_CASE("Chromatic notes avoid double accidentals unless the key needs them", "[target][spelling]") {
+    // Regressions from real recordings (BWV 1002 Double): in an F# major region, E, D and G naturals
+    // that do not resolve by step were spelled D##, C## and F##.
+    std::vector<KeyContext> keys = {{{'F', 1}, false}, {{'G', 1}, true}};
+    std::vector<ContextNote> s = {
+        note(66, {}, 0.0, 0.3), note(76, {}, 0.3, 0.3), note(73, {}, 0.6, 0.3),   // F#, E (up from F#), C#
+        note(71, {}, 0.9, 0.3), note(74, {}, 1.2, 0.3), note(78, {}, 1.5, 0.3),   // B, D (next up 4), F#
+        note(64, {}, 1.8, 0.3), note(67, {}, 2.1, 0.3), note(64, {}, 2.4, 0.3),   // E, G (next down 3), E
+        note(67, {}, 3.0, 0.3, 1), note(68, {}, 3.3, 0.3, 1),                     // G# minor: F## leading tone
+    };
+    s[9].keyIndex = 1;
+    s[10].keyIndex = 1;
+    spellNotes(s, keys);
+    REQUIRE(s[1].spelling.name() == "E");
+    REQUIRE(s[4].spelling.name() == "D");
+    REQUIRE(s[7].spelling.name() == "G");
+    REQUIRE(s[9].spelling.name() == "F##");  // raised 7th of G# minor is part of the key
+}
+
+TEST_CASE("Key regions take the enharmonic name nearest the main key", "[target][key]") {
+    // E major piece with a passage in C# major: the passage must not be called Db major.
+    std::vector<ContextNote> v;
+    const int eMaj[] = {64, 66, 68, 69, 71, 73, 75, 76, 71, 68, 64, 69, 73, 71, 75, 76};
+    const int csMaj[] = {61, 63, 65, 66, 68, 70, 72, 73, 68, 65, 61, 66, 70, 68, 72, 73};
+    double t = 0;
+    for (int r = 0; r < 5; ++r)
+        for (int m : eMaj) { v.push_back(note(m, {}, t, 0.3)); t += 0.35; }
+    for (int r = 0; r < 3; ++r)
+        for (int m : csMaj) { v.push_back(note(m, {}, t, 0.3)); t += 0.35; }
+    for (int r = 0; r < 3; ++r)
+        for (int m : eMaj) { v.push_back(note(m, {}, t, 0.3)); t += 0.35; }
+    const auto seg = keyFromNotes(v, kSr, 6.0, 3.0);
+    REQUIRE(seg.keys[static_cast<size_t>(seg.noteKey.front())].name() == "E major");
+    bool sawCSharp = false;
+    for (const auto& k : seg.keys) {
+        REQUIRE(k.name() != "Db major");
+        if (k.name() == "C# major") sawCSharp = true;
+    }
+    REQUIRE(sawCSharp);
+    spellNotes(v, seg.keys);
+    // B# (leading tone of C# major), not C.
+    REQUIRE(v[5 * 16 + 6].spelling.name() == "B#");
+}
+
 TEST_CASE("Key segmentation finds a modulation", "[target][key]") {
     std::vector<ContextNote> v;
     const int cMaj[] = {60, 62, 64, 65, 67, 69, 71, 72, 67, 64, 60, 65, 69, 67, 71, 72};

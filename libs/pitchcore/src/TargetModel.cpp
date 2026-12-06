@@ -301,23 +301,34 @@ void spellNotes(std::vector<ContextNote>& notes, const std::vector<KeyContext>& 
             if (p >= lo && p <= hi) { chosen = p; found = true; }
         }
         if (!found) {
+            // Chromatic note: the nearest spellings above and below the key's window on the line of
+            // fifths (sharper / flatter). A double accidental is never used when a natural or single
+            // accidental spelling exists; between those, a note a step below its successor is spelled
+            // raised (leading upward) and a step above it lowered; otherwise the spelling closest
+            // to the key wins (D natural in F# major, not C double sharp).
             int sharpPos = base, flatPos = base;
             while (sharpPos <= hi) sharpPos += 12;
             while (sharpPos - 12 > hi) sharpPos -= 12;
             while (flatPos >= lo) flatPos -= 12;
             while (flatPos + 12 < lo) flatPos += 12;
+            auto isDouble = [](int pos) { return pos < -8 || pos > 12; };  // Fb .. B# are single
+            auto single = [&](int pos) {
+                while (pos > 12) pos -= 12;
+                while (pos < -8) pos += 12;
+                return pos;
+            };
+            if (isDouble(sharpPos)) sharpPos = single(sharpPos);
+            if (isDouble(flatPos)) flatPos = single(flatPos);
+            const int distSharp = std::max({0, lo - sharpPos, sharpPos - hi});
+            const int distFlat = std::max({0, lo - flatPos, flatPos - hi});
             int dir = 0;
-            if (next[i] >= 0) {
+            if (sharpPos != flatPos && next[i] >= 0) {
                 const int d = notes[static_cast<size_t>(next[i])].midi - n.midi;
-                if (d == 1 || d == 2) dir = 1;
-                else if (d == -1 || d == -2) dir = -1;
+                // Only a step resolution decides, and only between spellings that are both near the key.
+                if ((d == 1 || d == 2) && distSharp <= 6) dir = 1;
+                else if ((d == -1 || d == -2) && distFlat <= 6) dir = -1;
             }
-            if (dir == 0 && prev[i] >= 0) {
-                const int d = n.midi - notes[static_cast<size_t>(prev[i])].midi;
-                if (d > 0) dir = 1;
-                else if (d < 0) dir = -1;
-            }
-            if (dir == 0) dir = (sharpPos - hi) <= (lo - flatPos) ? 1 : -1;
+            if (dir == 0) dir = distSharp <= distFlat ? 1 : -1;
             chosen = dir > 0 ? sharpPos : flatPos;
         }
         n.spelling = spellingAt(chosen);
@@ -497,16 +508,31 @@ std::vector<RelativeResult> relativeDeviation(const std::vector<ContextNote>& no
     const double sigma = std::max(1e-3, o.smoothingSeconds);
     const double reach = 3.0 * sigma;
     const int iterations = std::max(1, o.iterations);
-    for (int it = 0; it < iterations; ++it) {
+    // Neighbour ranges and Gaussian x note weights are fixed across the robust iterations.
+    std::vector<size_t> from(n), to(n), offset(n + 1, 0);
+    {
         size_t lo = 0, hi = 0;
         for (size_t k = 0; k < n; ++k) {
             while (lo < n && t[lo] < t[k] - reach) ++lo;
             while (hi < n && t[hi] <= t[k] + reach) ++hi;
+            from[k] = lo;
+            to[k] = hi;
+            offset[k + 1] = offset[k] + (hi - lo);
+        }
+    }
+    std::vector<float> kernel(offset[n]);
+    for (size_t k = 0; k < n; ++k)
+        for (size_t j = from[k]; j < to[k]; ++j) {
+            const double d = (t[j] - t[k]) / sigma;
+            kernel[offset[k] + (j - from[k])] =
+                j == k || !valid[j] ? 0.0f : static_cast<float>(std::exp(-0.5 * d * d) * w[j]);
+        }
+    for (int it = 0; it < iterations; ++it) {
+        for (size_t k = 0; k < n; ++k) {
             double num = 0.0, den = o.priorWeight;
-            for (size_t j = lo; j < hi; ++j) {
-                if (j == k || !valid[j]) continue;
-                const double d = (t[j] - t[k]) / sigma;
-                const double g = std::exp(-0.5 * d * d) * w[j] * robust[j];
+            const float* g0 = kernel.data() + offset[k];
+            for (size_t j = from[k]; j < to[k]; ++j) {
+                const double g = g0[j - from[k]] * robust[j];
                 num += g * r[j];
                 den += g;
             }
@@ -611,14 +637,51 @@ KeySegmentation keyFromNotes(const std::vector<ContextNote>& notes, double sampl
         path[k] = cur;
         cur = back[k][static_cast<size_t>(cur)];
     }
+    // Name each region's tonic with the enharmonic spelling whose key signature is nearest the
+    // piece's main key (C# major, not Db major, inside an E major piece), so that spellings and
+    // therefore Pythagorean/just targets stay consistent across region boundaries.
+    std::array<double, K> durationOf{};
+    for (size_t k = 0; k < n; ++k) {
+        const auto& nk = notes[order[k]];
+        durationOf[static_cast<size_t>(path[k])] += std::max(0.05, static_cast<double>(nk.end - nk.start) / sr);
+    }
+    int mainKey = 0;
+    for (int key = 1; key < K; ++key)
+        if (durationOf[static_cast<size_t>(key)] > durationOf[static_cast<size_t>(mainKey)]) mainKey = key;
+    auto signatureOf = [](const Spelling& tonic, bool minor) { return fifthsOf(tonic) - (minor ? 3 : 0); };
+    const Spelling mainTonic = tonicSpelling(mainKey % 12, mainKey >= 12);
+    const int mainSig = signatureOf(mainTonic, mainKey >= 12);
+    auto nameKey = [&](int key, int prevSig) {
+        const bool minor = key >= 12;
+        const int base = chainBase(key % 12);
+        Spelling best = tonicSpelling(key % 12, minor);
+        double bestCost = 1e9;
+        for (int k = -2; k <= 2; ++k) {
+            const int pos = base + 12 * k;
+            if (pos < -8 || pos > 12) continue;  // tonic with at most one accidental
+            const Spelling sp = spellingAt(pos);
+            const int sig = signatureOf(sp, minor);
+            const double cost = std::abs(sig - mainSig) + 0.5 * std::abs(sig - prevSig) +
+                                2.0 * std::max(0, std::abs(sig) - 7);
+            if (cost < bestCost - 1e-9) {
+                bestCost = cost;
+                best = sp;
+            }
+        }
+        return best;
+    };
     std::array<int, K> indexOf;
     indexOf.fill(-1);
+    int prevSig = mainSig;
     for (size_t k = 0; k < n; ++k) {
         const int key = path[k];
         if (indexOf[static_cast<size_t>(key)] < 0) {
+            const Spelling tonic = key == mainKey ? mainTonic : nameKey(key, prevSig);
             indexOf[static_cast<size_t>(key)] = static_cast<int>(seg.keys.size());
-            seg.keys.push_back(KeyContext{tonicSpelling(key % 12, key >= 12), key >= 12});
+            seg.keys.push_back(KeyContext{tonic, key >= 12});
         }
+        const KeyContext& kc = seg.keys[static_cast<size_t>(indexOf[static_cast<size_t>(key)])];
+        prevSig = signatureOf(kc.tonic, kc.minor);
         seg.noteKey[order[k]] = indexOf[static_cast<size_t>(key)];
     }
     return seg;
