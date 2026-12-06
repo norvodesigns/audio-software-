@@ -36,7 +36,9 @@ TEST_CASE("Legato scale with vibrato: one note per pitch, accurate centres and v
         const auto& n = a.notes[i];
         INFO("note " << i << " centre " << n.centerCents << " start " << n.start / s.sampleRate);
         REQUIRE(std::abs(n.start / s.sampleRate - notes[i].start) < 0.02);
-        REQUIRE(std::abs(n.centerCents - truthMean(s, n.start, n.end)) < 2.5);
+        // The vibrato centre is what is heard; the played (nominal) pitch is that centre.
+        REQUIRE(std::abs(n.centerCents - scale[i]) < 2.0);
+        REQUIRE(std::abs(n.driftCents) < 8.0);
         REQUIRE(n.vibratoRateHz > 5.0);
         REQUIRE(n.vibratoRateHz < 7.2);
         REQUIRE(n.correctable);
@@ -59,8 +61,8 @@ TEST_CASE("Out-of-tune notes are measured, not snapped", "[segmentation]") {
     const auto a = run(s);
     REQUIRE(a.notes.size() == played.size());
     for (size_t i = 0; i < played.size(); ++i) {
-        INFO("note " << i << " measured " << a.notes[i].centerCents << " truth " << truthMean(s, a.notes[i].start, a.notes[i].end));
-        REQUIRE(std::abs(a.notes[i].centerCents - truthMean(s, a.notes[i].start, a.notes[i].end)) < 2.0);
+        INFO("note " << i << " measured " << a.notes[i].centerCents << " played " << played[i]);
+        REQUIRE(std::abs(a.notes[i].centerCents - played[i]) < 2.0);
     }
 }
 

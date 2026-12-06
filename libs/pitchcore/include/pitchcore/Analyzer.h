@@ -27,9 +27,9 @@ struct AnalysisSettings {
     // --- Note segmentation ---
     double minNoteSeconds = 0.045;        ///< Shorter voiced fragments are not reported as notes.
     double maxGapFillSeconds = 0.030;     ///< Unvoiced dropouts shorter than this are bridged.
-    /// A new note starts when the vibrato-free pitch moves this far past the midpoint toward a
-    /// neighbouring semitone (so 15 means 65 cents from the current note). The semitone grid is aligned
-    /// to the player's own reference pitch, so A=415 or A=430 recordings segment equally well.
+    /// A new note starts when the vibrato-free pitch moves this far beyond half a semitone away from
+    /// the current note's own centre (15 means 65 cents) and settles there. Independent of any
+    /// reference pitch, so A=415 or A=430 recordings and out-of-tune notes segment equally well.
     double noteHysteresisCents = 15.0;
     double maxVibratoExtentCents = 115.0; ///< Peak-to-peak excursions wider than this are note changes (e.g. trills).
     double minVibratoRateHz = 3.5;

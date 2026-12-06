@@ -91,6 +91,7 @@ void centreCurve(const Analysis& A, const AnalysisSettings& S, const std::vector
         return std::abs(m1 - m0) <= 25.0;
     };
     size_t k = 0;
+    int lastChainEnd = a - 1;
     while (k + 1 < ext.size()) {
         if (!validPair(k)) { ++k; continue; }
         size_t e = k;  // chain covers extrema k .. e+1
@@ -104,7 +105,20 @@ void centreCurve(const Analysis& A, const AnalysisSettings& S, const std::vector
                 for (int f = f0; f < f1; ++f) sum += p[static_cast<size_t>(f)];
                 pts.emplace_back(ext[j].frame, sum / std::max(1, f1 - f0));
             }
-            const int from = ext[k].frame, to = ext[e].frame;
+            int from = ext[k].frame, to = ext[e].frame;
+            // Extend the centre over the rest of the vibrato (before the first and after the last
+            // extremum) for as long as the pitch keeps oscillating around the same centre.
+            double maxDev = 0.0;
+            for (size_t j = k; j <= e; ++j) {
+                const double ref = ext[j].frame <= pts.front().first ? pts.front().second
+                                  : ext[j].frame >= pts.back().first ? pts.back().second : ext[j].value;
+                maxDev = std::max(maxDev, std::abs(ext[j].value - ref));
+            }
+            while (from - 1 >= a && from - 1 > lastChainEnd &&
+                   std::abs(ps[static_cast<size_t>(from - 1)] - pts.front().second) <= maxDev + 6.0)
+                --from;
+            while (to + 1 < b && std::abs(ps[static_cast<size_t>(to + 1)] - pts.back().second) <= maxDev + 6.0) ++to;
+            lastChainEnd = to;
             size_t seg = 0;
             for (int f = from; f <= to; ++f) {
                 double val;
@@ -166,12 +180,17 @@ PitchMeasurement measureFrames(const Analysis& A, int a, int b, int head, int ta
     // Perceived centre: confidence-weighted mean of the vibrato-free curve, outliers (transitions,
     // scoops) excluded around the median.
     const double med = median(c);
+    float peak = -200.0f;
+    for (int f : idx) peak = std::max(peak, A.frames[static_cast<size_t>(f)].rmsDb);
     double sum = 0.0, wsum = 0.0;
     for (size_t i = 0; i < c.size(); ++i) {
         const double dev = std::abs(c[i] - med);
         if (dev > 35.0) continue;
-        const double vp = A.frames[static_cast<size_t>(idx[i])].voicedProb;
-        const double w = (0.05 + vp * vp) * std::clamp((35.0 - dev) / 15.0, 0.0, 1.0);
+        const auto& fr = A.frames[static_cast<size_t>(idx[i])];
+        const double vp = fr.voicedProb;
+        // Quiet release / ring-out frames say little about the note the listener heard.
+        const double level = std::clamp((fr.rmsDb - (peak - 30.0)) / 10.0, 0.05, 1.0);
+        const double w = (0.05 + vp * vp) * level * std::clamp((35.0 - dev) / 15.0, 0.0, 1.0);
         sum += w * c[i];
         wsum += w;
     }
@@ -277,21 +296,7 @@ void segmentNotes(Analysis& A, const AnalysisSettings& S) {
         t = u;
     }
 
-    // Grid offset: the player's own reference relative to A440 equal temperament (circular mean).
-    double gs = 0.0, gc = 0.0;
-    for (int t = 0; t < T; ++t) {
-        if (isNaN(p[static_cast<size_t>(t)])) continue;
-        const double w = A.frames[static_cast<size_t>(t)].voicedProb + 1e-3;
-        const double ang = 2.0 * kPi * p[static_cast<size_t>(t)] / 100.0;
-        gs += w * std::sin(ang);
-        gc += w * std::cos(ang);
-    }
-    const double offset = (gs == 0.0 && gc == 0.0) ? 0.0 : std::atan2(gs, gc) * 100.0 / (2.0 * kPi);
-    const auto gridNote = [&](double cents) { return static_cast<int>(std::lround((cents - offset) / 100.0)); };
-    const auto gridCents = [&](int q) { return 100.0 * q + offset; };
-
     const int minNote = framesFor(A, S.minNoteSeconds);
-    const double core = 50.0 - S.noteHysteresisCents;
     std::vector<double> c(static_cast<size_t>(T), NAN);
 
     struct Seg {
@@ -309,33 +314,52 @@ void segmentNotes(Analysis& A, const AnalysisSettings& S) {
 
         centreCurve(A, S, p, a, b, c);
 
-        // Pitch-change boundaries on the vibrato-free curve.
+        // Pitch-change boundaries on the vibrato-free curve: a new note starts when the curve leaves
+        // the current note's own centre by more than half a semitone plus hysteresis and settles
+        // there for at least a minimum note length. Judging against the note's own centre (not an
+        // equal-tempered grid) keeps out-of-tune notes and any reference pitch (A=415, 430, 442)
+        // segmenting the same way, and intonation adjustments within a note never split it.
         std::vector<int> bounds;
         {
-            std::vector<double> head;
-            for (int i = a; i < std::min(b, a + minNote); ++i) head.push_back(c[static_cast<size_t>(i)]);
-            int qCur = gridNote(median(head));
-            int pendingQ = 0, pendingStart = -1;
-            int segStart = a;
-            for (int i = a; i < b; ++i) {
+            const double leave = 50.0 + S.noteHysteresisCents;
+            const int refWindow = framesFor(A, 0.2);
+            float runPeak = -200.0f;
+            for (int i = a; i < b; ++i) runPeak = std::max(runPeak, A.frames[static_cast<size_t>(i)].rmsDb);
+            int segStart = a, pendingStart = -1;
+            double pendingLevel = 0.0;
+            auto reference = [&](int upTo) {
+                const int from = std::max(segStart, upTo - refWindow);
+                double sum = 0.0;
+                for (int k = from; k < upTo; ++k) sum += c[static_cast<size_t>(k)];
+                return upTo > from ? sum / (upTo - from) : c[static_cast<size_t>(segStart)];
+            };
+            for (int i = a + 1; i < b; ++i) {
                 const double ci = c[static_cast<size_t>(i)];
-                const int qi = gridNote(ci);
-                if (pendingStart >= 0 && qi != pendingQ) pendingStart = -1;
-                if (pendingStart < 0 && qi != qCur && std::abs(ci - gridCents(qi)) <= core) {
-                    pendingQ = qi;
-                    pendingStart = i;
+                // Ring-out and reverb tails far below the phrase level never start a new note.
+                if (A.frames[static_cast<size_t>(i)].rmsDb < runPeak - 30.0f) {
+                    pendingStart = -1;
+                    continue;
                 }
-                if (pendingStart >= 0 && i - pendingStart + 1 >= minNote) {
-                    // Boundary: where the curve crossed the midpoint between the two notes.
-                    const double mid = 0.5 * (gridCents(qCur) + gridCents(pendingQ));
-                    const bool up = pendingQ > qCur;
+                const double ref = reference(pendingStart >= 0 ? pendingStart : i);
+                if (std::abs(ci - ref) < leave - (pendingStart >= 0 ? 15.0 : 0.0)) {
+                    pendingStart = -1;
+                    continue;
+                }
+                if (pendingStart < 0 || std::abs(ci - pendingLevel) > 50.0) {
+                    pendingStart = i;  // (re)start: the pitch is still moving (glide) or just arrived
+                    pendingLevel = ci;
+                    continue;
+                }
+                pendingLevel += (ci - pendingLevel) / std::max(1, i - pendingStart + 1);
+                if (i - pendingStart + 1 >= minNote) {
+                    const double mid = 0.5 * (ref + pendingLevel);
+                    const bool up = pendingLevel > ref;
                     int j = pendingStart;
                     while (j - 1 > segStart && (up ? c[static_cast<size_t>(j - 1)] >= mid : c[static_cast<size_t>(j - 1)] <= mid)) --j;
                     if (j - segStart >= minNote) {
                         bounds.push_back(j);
                         segStart = j;
                     }
-                    qCur = pendingQ;
                     pendingStart = -1;
                 }
             }
