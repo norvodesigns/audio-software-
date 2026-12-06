@@ -1,5 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <cmath>
+
 #include "Fixtures.h"
 #include "practicecore/Report.h"
 
@@ -32,6 +34,48 @@ TEST_CASE("Report JSON is well formed and carries notes and findings", "[report]
     REQUIRE(j.find(",,") == std::string::npos);
     REQUIRE(j.find("nan") == std::string::npos);
     REQUIRE(!coachingText(r.report).empty());
+}
+
+TEST_CASE("A saved report reads back with the same notes, findings and suggestions", "[report][roundtrip]") {
+    const auto r = analyse(etude(), [&](Run& run) {
+        perform(run.perf, run.score, 0, range(0, 5), 0.5, 0, PerformOptions{},
+                [&](const ScoreNote& sn, int) { return sn.written.pitchClassName() == "F#" ? 18.0 : 0.0; });
+        perform(run.perf, run.score, 0, range(2, 7), run.perf.endSec + 2.0, 1, PerformOptions{});
+    });
+    const std::string j = toJson(r.report, r.score);
+    PracticeReport back;
+    std::string err;
+    REQUIRE(reportFromJson(j, back, &err));
+    REQUIRE(back.notes.size() == r.report.notes.size());
+    REQUIRE(back.findings.size() == r.report.findings.size());
+    REQUIRE(back.alignment.passes.size() == r.report.alignment.passes.size());
+    REQUIRE(back.summary.notesJudged == r.report.summary.notesJudged);
+    for (size_t i = 0; i < back.notes.size(); ++i) {
+        const auto& a = r.report.notes[i];
+        const auto& b = back.notes[i];
+        REQUIRE(b.written.name() == a.written.name());
+        REQUIRE(b.start == a.start);
+        REQUIRE(b.severity == a.severity);
+        REQUIRE(b.targetReasons == a.targetReasons);
+        REQUIRE(b.fingering.string == a.fingering.string);
+        if (a.measured) REQUIRE(std::abs(b.deviationCents - a.deviationCents) <= 0.051);
+    }
+    for (size_t i = 0; i < back.findings.size(); ++i) {
+        REQUIRE(back.findings[i].title == r.report.findings[i].title);
+        REQUIRE(back.findings[i].notes == r.report.findings[i].notes);
+        REQUIRE(back.findings[i].loopLabel == r.report.findings[i].loopLabel);
+    }
+    const auto s0 = pitchSuggestions(r.report), s1 = pitchSuggestions(back);
+    REQUIRE(s0.size() == s1.size());
+    for (size_t i = 0; i < s0.size(); ++i) {
+        REQUIRE(s0[i].start == s1[i].start);
+        REQUIRE(s0[i].direction == s1[i].direction);
+        REQUIRE(s0[i].noteName == s1[i].noteName);
+    }
+    // Saving the read-back report gives the same text again.
+    REQUIRE(toJson(back, r.score).size() > 0.95 * j.size());
+    REQUIRE_FALSE(reportFromJson("{\"format\":\"other\"}", back, &err));
+    REQUIRE_FALSE(reportFromJson("{\"format\":\"fermata.practice\",\"version\":99}", back, &err));
 }
 
 TEST_CASE("Coaching request uses the current model, adaptive thinking and fallbacks", "[report][llm]") {

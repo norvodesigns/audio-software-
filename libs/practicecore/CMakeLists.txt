@@ -32,6 +32,7 @@ add_library(practicecore STATIC
     src/Fingering.cpp
     src/Practice.cpp
     src/Findings.cpp
+    src/Json.cpp
     src/Report.cpp
     src/Coaching.cpp
 )

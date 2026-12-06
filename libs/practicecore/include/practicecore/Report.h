@@ -11,6 +11,12 @@ namespace practicecore {
 /// Sample positions are integers at report.sampleRate; cents are rounded to 0.1.
 std::string toJson(const PracticeReport& report, const Score& score);
 
+/// Reads a report written by toJson back (for reopening a project without re-analysing).
+/// Restores the summary, notes, findings, passes, free-playing regions and per-measure confidence;
+/// the frame-level alignment path (Alignment::visits, framePath) is not stored and stays empty.
+/// Returns false, with `error` set, if the text is not a fermata.practice report of a known version.
+bool reportFromJson(const std::string& json, PracticeReport& out, std::string* error = nullptr);
+
 /// Compact history entry (summary + findings without note lists) for comparing sessions of a piece.
 std::string historyEntryJson(const PracticeReport& report, const std::string& isoTime);
 

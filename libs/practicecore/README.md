@@ -20,6 +20,7 @@ practicecore::PracticeOptions opt;                                   // A = 441,
 auto report = practicecore::analysePractice(channels, numChannels, numSamples, 48000.0,
                                             imported.score, opt, nullptr, progress);
 std::string json = practicecore::toJson(report, imported.score);    // for the UI and history
+practicecore::reportFromJson(json, reopened);                        // after reopening a project
 auto arrows = practicecore::pitchSuggestions(report);               // for the Pitch page
 ```
 

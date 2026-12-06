@@ -1,10 +1,13 @@
 #include "practicecore/Report.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <sstream>
 
 #include "Findings.h"
+#include "Json.h"
 
 namespace practicecore {
 
@@ -278,6 +281,202 @@ std::string historyEntryJson(const PracticeReport& r, const std::string& isoTime
     j.endArray();
     j.endObject();
     return j.take();
+}
+
+// ---- reading a report back ----
+namespace {
+
+SpelledPitch pitchFromName(const std::string& s) {
+    SpelledPitch p;
+    if (s.empty()) return p;
+    p.step = s[0];
+    size_t i = 1;
+    p.alter = 0;
+    while (i < s.size() && (s[i] == '#' || s[i] == 'b')) {
+        p.alter += s[i] == '#' ? 1 : -1;
+        ++i;
+    }
+    p.octave = i < s.size() ? std::atoi(s.c_str() + i) : 4;
+    return p;
+}
+
+pitchcore::Severity severityFromId(const std::string& s) {
+    if (s == "in-tune") return pitchcore::Severity::InTune;
+    if (s == "noticeable") return pitchcore::Severity::Noticeable;
+    if (s == "clearly-out") return pitchcore::Severity::ClearlyOut;
+    return pitchcore::Severity::Uncertain;
+}
+
+unsigned reasonsFrom(const detail::JValue& arr) {
+    unsigned r = 0;
+    for (const auto& v : arr.items) {
+        if (v.type != detail::JValue::String) continue;
+        if (v.s == "melodic") r |= pitchcore::ReasonMelodic;
+        else if (v.s == "harmonic") r |= pitchcore::ReasonHarmonic;
+        else if (v.s == "open-string") r |= pitchcore::ReasonOpenString;
+        else if (v.s == "ringing-string") r |= pitchcore::ReasonRinging;
+        else if (v.s == "leading-tone") r |= pitchcore::ReasonLeadingTone;
+        else if (v.s == "piano") r |= pitchcore::ReasonPiano;
+        else if (v.s == "fixed-tuning") r |= pitchcore::ReasonFixed;
+    }
+    return r;
+}
+
+AlignmentPass::Entry entryFromName(const std::string& s) {
+    if (s == "repeat") return AlignmentPass::Entry::Repeat;
+    if (s == "restart") return AlignmentPass::Entry::Restart;
+    if (s == "after-free-playing") return AlignmentPass::Entry::AfterFreePlaying;
+    return AlignmentPass::Entry::Start;
+}
+
+}  // namespace
+
+bool reportFromJson(const std::string& json, PracticeReport& out, std::string* error) {
+    auto fail = [&](const char* msg) {
+        if (error) *error = msg;
+        return false;
+    };
+    detail::JValue root;
+    if (!detail::parseJson(json, root) || root.type != detail::JValue::Object) return fail("not valid JSON");
+    if (root.str("format") != "fermata.practice") return fail("not a practice report");
+    const long long version = root.integer("version", -1);
+    if (version < 1 || version > PracticeReport::kFormatVersion) return fail("unsupported report version");
+
+    PracticeReport r;
+    r.sampleRate = root.num("sampleRate", 48000.0);
+    r.hopSamples = static_cast<int>(root.integer("hopSamples", 480));
+    r.part = static_cast<int>(root.integer("part", 0));
+    const int hop = std::max(1, r.hopSamples);
+    auto frameOf = [&](long long sample) { return static_cast<int>(sample / hop); };
+
+    if (const auto* s = root.get("summary"); s && s->type == detail::JValue::Object) {
+        auto& m = r.summary;
+        m.title = s->str("title");
+        m.partName = s->str("part");
+        m.keyName = s->str("key");
+        m.durationSeconds = s->num("durationSeconds");
+        m.notesInScore = static_cast<int>(s->integer("notesInScore"));
+        m.notesPlayed = static_cast<int>(s->integer("notesPlayed"));
+        m.notesJudged = static_cast<int>(s->integer("notesJudged"));
+        m.wrongNotes = static_cast<int>(s->integer("wrongNotes"));
+        m.missedNotes = static_cast<int>(s->integer("missedNotes"));
+        m.passes = static_cast<int>(s->integer("passes"));
+        m.scoreCoverage = s->num("scoreCoverage");
+        m.shareWithin10 = s->num("shareWithin10");
+        m.shareWithin20 = s->num("shareWithin20");
+        m.meanAbsCents = s->num("meanAbsCents");
+        m.meanSignedCents = s->num("meanSignedCents");
+        m.referenceOffsetCents = s->num("referenceOffsetCents");
+        m.estimatedReferenceHz = s->num("estimatedReferenceHz");
+        m.nominalReferenceHz = s->num("nominalReferenceHz", 441.0);
+        if (const auto* c = s->get("severityCounts"); c && c->type == detail::JValue::Object) {
+            m.inTune = static_cast<int>(c->integer("inTune"));
+            m.noticeable = static_cast<int>(c->integer("noticeable"));
+            m.clearlyOut = static_cast<int>(c->integer("clearlyOut"));
+            m.uncertain = static_cast<int>(c->integer("uncertain"));
+        }
+    }
+    for (const auto& m : root.array("measures")) {
+        const auto idx = static_cast<size_t>(std::max<long long>(0, m.integer("index")));
+        if (r.alignment.measureConfidence.size() <= idx) r.alignment.measureConfidence.resize(idx + 1, -1.0f);
+        r.alignment.measureConfidence[idx] = static_cast<float>(m.num("confidence", -1.0));
+    }
+    for (const auto& p : root.array("passes")) {
+        AlignmentPass a;
+        a.entry = entryFromName(p.str("entry"));
+        a.startFrame = frameOf(p.integer("start"));
+        a.endFrame = frameOf(p.integer("end"));
+        a.firstMeasure = static_cast<int>(p.integer("firstMeasure"));
+        a.lastMeasure = static_cast<int>(p.integer("lastMeasure"));
+        a.firstVisit = a.lastVisit = -1;  // visits are not stored
+        r.alignment.passes.push_back(a);
+    }
+    for (const auto& f : root.array("freePlaying"))
+        r.alignment.freePlaying.push_back({frameOf(f.integer("start")), frameOf(f.integer("end"))});
+
+    for (const auto& n : root.array("notes")) {
+        PerformedNote pn;
+        pn.id = static_cast<int>(n.integer("id"));
+        pn.scoreNote = static_cast<int>(n.integer("scoreNote", -1));
+        pn.measure = static_cast<int>(n.integer("measure"));
+        pn.measureNumber = n.str("bar");
+        pn.page = static_cast<int>(n.integer("page", 1));
+        pn.system = static_cast<int>(n.integer("system", 1));
+        pn.beat = n.num("beat", 1.0);
+        pn.pass = static_cast<int>(n.integer("pass"));
+        pn.voice = static_cast<int>(n.integer("voice"));
+        pn.written = pitchFromName(n.str("written"));
+        pn.sounding = pitchFromName(n.str("sounding"));
+        pn.doubleStop = n.boolean("doubleStop");
+        pn.chordSize = static_cast<int>(n.integer("chordSize", 1));
+        pn.grace = n.boolean("grace");
+        pn.missed = n.boolean("missed");
+        pn.wrongNote = n.boolean("wrongNote");
+        pn.playedMidi = static_cast<int>(n.integer("playedMidi", -1));
+        pn.start = n.integer("start");
+        pn.end = n.integer("end");
+        pn.durationSeconds = static_cast<double>(pn.end - pn.start) / std::max(1.0, r.sampleRate);
+        pn.alignConfidence = static_cast<float>(n.num("alignConfidence"));
+        pn.measured = n.boolean("measured");
+        pn.measuredCents = n.num("measuredCents");
+        pn.confidence = n.num("confidence");
+        pn.vibratoRateHz = n.num("vibratoRateHz");
+        pn.vibratoDepthCents = n.num("vibratoDepthCents");
+        pn.driftCents = n.num("driftCents");
+        pn.targetCents = n.num("targetCents");
+        pn.equalCents = n.num("equalCents");
+        if (const auto* rs = n.get("reasons"); rs && rs->type == detail::JValue::Array) pn.targetReasons = reasonsFrom(*rs);
+        pn.scaleDegree = static_cast<int>(n.integer("scaleDegree"));
+        pn.alteration = static_cast<int>(n.integer("alteration"));
+        pn.referenceCents = n.num("referenceCents");
+        pn.deviationCents = n.num("deviationCents");
+        pn.absoluteDeviationCents = n.num("absoluteDeviationCents");
+        pn.equalDeviationCents = n.num("equalDeviationCents");
+        pn.suggestedShiftCents = n.num("suggestedShiftCents");
+        pn.severity = severityFromId(n.str("severity"));
+        pn.direction = static_cast<int>(n.integer("direction"));
+        pn.weight = n.num("weight");
+        pn.possiblyExpressive = n.boolean("possiblyExpressive");
+        pn.expressiveNote = n.str("expressiveNote");
+        if (const auto* fg = n.get("fingering"); fg && fg->type == detail::JValue::Object) {
+            pn.fingering.string = static_cast<int>(fg->integer("string"));
+            pn.fingering.position = static_cast<int>(fg->integer("position"));
+            pn.fingering.finger = static_cast<int>(fg->integer("finger", -1));
+            pn.fingering.shift = fg->boolean("shift");
+            pn.fingering.shiftSemitones = static_cast<int>(fg->integer("shiftSemitones"));
+            pn.fingering.stringCrossing = fg->boolean("stringCrossing");
+            pn.fingering.fromScore = fg->boolean("fromScore");
+        }
+        pn.previous = static_cast<int>(n.integer("previous", -1));
+        pn.hasInterval = n.get("intervalErrorCents") != nullptr;
+        pn.intervalErrorCents = n.num("intervalErrorCents");
+        r.notes.push_back(std::move(pn));
+    }
+    for (const auto& f : root.array("findings")) {
+        Finding x;
+        x.kind = f.str("kind");
+        x.scope = f.str("scope");
+        x.title = f.str("title");
+        x.evidence = f.str("evidence");
+        x.action = f.str("action");
+        x.meanCents = f.num("meanCents");
+        x.spreadCents = f.num("spreadCents");
+        x.count = static_cast<int>(f.integer("count"));
+        x.sharpCount = static_cast<int>(f.integer("sharpCount"));
+        x.flatCount = static_cast<int>(f.integer("flatCount"));
+        x.possiblyExpressive = f.boolean("possiblyExpressive");
+        x.importance = f.num("importance");
+        if (const auto* l = f.get("loop"); l && l->type == detail::JValue::Object) {
+            x.loopFromMeasure = static_cast<int>(l->integer("fromMeasure", -1));
+            x.loopToMeasure = static_cast<int>(l->integer("toMeasure", -1));
+            x.loopLabel = l->str("label");
+        }
+        for (const auto& id : f.array("notes"))
+            if (id.type == detail::JValue::Number) x.notes.push_back(static_cast<int>(id.n));
+        r.findings.push_back(std::move(x));
+    }
+    out = std::move(r);
+    return true;
 }
 
 }  // namespace practicecore
