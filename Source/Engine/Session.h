@@ -120,6 +120,33 @@ struct SourceDestPoints
     static SourceDestPoints fromTree (const juce::ValueTree&);
 };
 
+/**
+    Pitch correction state of one source (its PITCH child node).
+
+    `edits` is pitchcore's PitchEdit as JSON (settings plus per-note edits), changed undoably.
+    The corrected audio is a cache: `renderedSource` is a source holding the render of the edits
+    whose hash is `renderedEditsHash`. Playback uses it only while correction is enabled and the
+    hash matches the current edits, so a stale render is never heard.
+*/
+struct PitchState
+{
+    bool enabled = false;
+    juce::String edits;            ///< JSON (pitchcore::PitchEdit); empty = none
+    juce::String analysisFile;     ///< project-relative path of the analysis cache; empty = not analysed
+    Uid renderedSource = 0;
+    juce::String renderedEditsHash;
+
+    static juce::String hashEdits (const juce::String& editsJson)
+    {
+        return juce::String::toHexString (static_cast<juce::int64> (editsJson.hashCode64()));
+    }
+
+    /** True if the rendered source holds the current edits. */
+    bool renderIsCurrent() const { return renderedSource != 0 && renderedEditsHash == hashEdits (edits); }
+
+    static PitchState fromTree (const juce::ValueTree& pitchNode);
+};
+
 //==============================================================================
 /**
     The document: tracks, clips, sources, markers and edit points, held in one juce::ValueTree
@@ -157,10 +184,11 @@ public:
 
     juce::File getFile() const                        { return sessionFile; }
     void setFile (const juce::File& f)                { sessionFile = f; }
-    juce::File getProjectFolder() const               { return sessionFile.getParentDirectory(); }
-    juce::File getAudioFolder() const                 { return getProjectFolder().getChildFile ("Audio"); }
-    juce::File getPeaksFolder() const                 { return getProjectFolder().getChildFile ("Peaks"); }
-    juce::File getAnalysisFolder() const              { return getProjectFolder().getChildFile ("Analysis"); }
+    /** The project folder and its subfolders; empty (invalid) files until the session has been saved. */
+    juce::File getProjectFolder() const               { return sessionFile == juce::File() ? juce::File() : sessionFile.getParentDirectory(); }
+    juce::File getAudioFolder() const                 { return projectSubfolder ("Audio"); }
+    juce::File getPeaksFolder() const                 { return projectSubfolder ("Peaks"); }
+    juce::File getAnalysisFolder() const              { return projectSubfolder ("Analysis"); }
 
     /** Converts between project-relative ('/'-separated) and absolute paths. */
     juce::File resolvePath (const juce::String& relativePath) const;
@@ -191,6 +219,9 @@ public:
     juce::ValueTree findSource (Uid) const;
     juce::ValueTree findMarker (Uid) const;
 
+    /** Pitch correction state of a source (defaults if it has none). */
+    PitchState getPitchState (Uid source) const;
+
     /** The track that owns a clip node. */
     static juce::ValueTree trackOfClip (const juce::ValueTree& clip) { return clip.getParent(); }
 
@@ -215,6 +246,7 @@ public:
 
 private:
     void markSaved();
+    juce::File projectSubfolder (const char* name) const { return sessionFile == juce::File() ? juce::File() : getProjectFolder().getChildFile (name); }
 
     juce::ValueTree state;
     juce::UndoManager undoManager { 0, 500 };

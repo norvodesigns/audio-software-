@@ -75,13 +75,12 @@ std::unique_ptr<RenderGraph> buildRenderGraph (const Session& session, SourceMan
             if (cd.lane != playLane || cd.muted || cd.length <= 0)
                 continue;
 
-            // Pitch-corrected audio replaces the original while correction is enabled.
+            // Pitch-corrected audio replaces the original while correction is enabled and the
+            // render matches the current edits (until a re-render lands, the original plays).
             auto sourceUid = cd.source;
-            const auto pitch = session.findSource (cd.source).getChildWithName (ids::PITCH);
-            if (pitch.isValid() && static_cast<bool> (pitch[ids::enabled]))
-                if (const auto rendered = static_cast<juce::int64> (pitch[ids::renderedSource]); rendered != 0)
-                    if (sources.getReader (rendered) != nullptr)
-                        sourceUid = rendered;
+            if (const auto pitch = session.getPitchState (cd.source); pitch.enabled && pitch.renderIsCurrent())
+                if (sources.getReader (pitch.renderedSource) != nullptr)
+                    sourceUid = pitch.renderedSource;
 
             auto reader = sources.getReader (sourceUid);
             if (reader == nullptr)

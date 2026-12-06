@@ -38,6 +38,7 @@ target_compile_definitions(fermata_juce
     PUBLIC
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
+        JUCE_MODAL_LOOPS_PERMITTED=1 # lets tests pump the message loop (runDispatchLoopUntil)
         JUCE_STRICT_REFCOUNTEDPOINTER=1
         JUCE_USE_MP3AUDIOFORMAT=1
         JUCE_USE_FLAC=1

@@ -29,6 +29,7 @@ Workspace::Workspace (const juce::File& settingsFile, bool openAudioDevice)
     sources = std::make_unique<SourceManager> (formatManager);
     engine = std::make_unique<AudioEngine> (deviceManager, *sources);
     waveforms = std::make_unique<WaveformCache> (*sources);
+    pitch = std::make_unique<PitchService> (*sources, jobs);
 
     if (openAudioDevice)
     {
@@ -45,6 +46,7 @@ Workspace::~Workspace()
     stopTimer();
     if (engine->isRecording())
         engine->stop();
+    pitch->setSession (nullptr, nullptr);
     jobs.cancelAll();
     engine->setSession (nullptr, nullptr);
     waveforms->setSession (nullptr);
@@ -113,6 +115,7 @@ void Workspace::attachSession (std::unique_ptr<Session> newSession)
 
     engine->setSession (nullptr, nullptr);
     waveforms->setSession (nullptr);
+    pitch->setSession (nullptr, nullptr);
 
     editOps.reset();
     session = std::move (newSession);
@@ -121,6 +124,8 @@ void Workspace::attachSession (std::unique_ptr<Session> newSession)
     sources->setSession (session.get());
     waveforms->setSession (session.get());
     engine->setSession (session.get(), editOps.get());
+    pitch->setSession (session.get(), editOps.get());
+    pitch->removeUnusedRenders();
 
     sendChangeMessage();
 }
@@ -153,9 +158,11 @@ juce::Result Workspace::newSession (const juce::File& parentFolder, const juce::
         return r;
 
     auto s = std::make_unique<Session> (sampleRate > 0 ? sampleRate : defaultSampleRate);
-    s->getAudioFolder().createDirectory();
 
     if (auto r = s->saveAs (folder.getChildFile (legal + Session::fileExtension)); r.failed())
+        return r;
+
+    if (auto r = s->getAudioFolder().createDirectory(); r.failed())
         return r;
 
     attachSession (std::move (s));

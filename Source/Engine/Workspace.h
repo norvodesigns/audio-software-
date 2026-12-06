@@ -7,6 +7,7 @@
 #include "AudioFileIO.h"
 #include "EditOps.h"
 #include "JobQueue.h"
+#include "PitchService.h"
 #include "Session.h"
 #include "SourceManager.h"
 #include "WaveformCache.h"
@@ -40,6 +41,7 @@ public:
     AudioEngine& getEngine() noexcept                    { return *engine; }
     WaveformCache& getWaveforms() noexcept               { return *waveforms; }
     JobQueue& getJobs() noexcept                         { return jobs; }
+    PitchService& getPitch() noexcept                    { return *pitch; }
     SourceManager& getSources() noexcept                 { return *sources; }
     juce::AudioDeviceManager& getDeviceManager() noexcept { return deviceManager; }
     juce::AudioFormatManager& getFormatManager() noexcept { return formatManager; }
@@ -100,6 +102,7 @@ private:
     std::unique_ptr<AudioEngine> engine;
     std::unique_ptr<WaveformCache> waveforms;
     JobQueue jobs;
+    std::unique_ptr<PitchService> pitch;
 
     std::unique_ptr<Session> session;
     std::unique_ptr<EditOps> editOps;

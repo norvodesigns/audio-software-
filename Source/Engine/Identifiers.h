@@ -77,6 +77,8 @@ FERMATA_IDENTIFIER (edits)
 FERMATA_IDENTIFIER (analysisFile)
 FERMATA_IDENTIFIER (renderedSource)
 FERMATA_IDENTIFIER (renderedEditsHash)
+FERMATA_IDENTIFIER (renderOf)    // on a rendered SOURCE: the source it was rendered from
+FERMATA_IDENTIFIER (editsHash)   // on a rendered SOURCE: hash of the edits it holds
 
 // Source/destination edit points
 FERMATA_IDENTIFIER (sourceTake)

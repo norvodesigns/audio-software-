@@ -11,6 +11,8 @@ add_library(fermata_engine STATIC
     JobQueue.h
     Meters.cpp
     Meters.h
+    PitchService.cpp
+    PitchService.h
     RenderGraph.cpp
     RenderGraph.h
     Session.cpp

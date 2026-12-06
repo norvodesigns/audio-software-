@@ -677,6 +677,24 @@ juce::Array<Uid> EditOps::promoteTake (int take, SampleTime start, SampleTime en
     return created;
 }
 
+void EditOps::setSourcePitch (Uid source, bool enabled, const juce::String& editsJson, const juce::String& undoName)
+{
+    auto src = session.findSource (source);
+    if (! src.isValid())
+        return;
+
+    beginTransaction (undoName);
+    auto pitch = src.getChildWithName (ids::PITCH);
+    if (! pitch.isValid())
+    {
+        // The node itself isn't undoable: it also holds the analysis and render caches.
+        pitch = juce::ValueTree (ids::PITCH);
+        src.appendChild (pitch, nullptr);
+    }
+    pitch.setProperty (ids::enabled, enabled, um());
+    pitch.setProperty (ids::edits, editsJson, um());
+}
+
 void EditOps::setSourceDestPoints (const SourceDestPoints& p)
 {
     auto sd = session.getSourceDestTree();

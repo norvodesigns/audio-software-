@@ -127,6 +127,12 @@ public:
                                      const juce::Array<Uid>& tracks = {}, FadeCurve curve = FadeCurve::equalPower);
 
     //==============================================================================
+    // Pitch correction
+    /** Turns correction of a source on or off and/or replaces its edits (pitchcore PitchEdit JSON).
+        One undo step named `undoName`. Rendering is PitchService's job. */
+    void setSourcePitch (Uid source, bool enabled, const juce::String& editsJson, const juce::String& undoName = "Pitch Edit");
+
+    //==============================================================================
     // Markers
     Uid addMarker (MarkerKind kind, const juce::String& name, SampleTime start, SampleTime end = -1);
     void updateMarker (const MarkerData& marker);

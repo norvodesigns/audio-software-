@@ -201,15 +201,25 @@ TEST_CASE ("Enabled pitch correction plays the rendered source", "[mixer][pitch]
     auto corrected = f.constantSource ("corrected", 0.3f);
     f.clip (t, original, 0, 10000);
 
-    juce::ValueTree pitch (ids::PITCH);
-    pitch.setProperty (ids::enabled, true, nullptr);
+    f.ops.setSourcePitch (original, true, "{\"notes\":1}");
+    auto pitch = f.session.findSource (original).getChildWithName (ids::PITCH);
     pitch.setProperty (ids::renderedSource, corrected, nullptr);
-    f.session.findSource (original).appendChild (pitch, nullptr);
+    pitch.setProperty (ids::renderedEditsHash, PitchState::hashEdits ("{\"notes\":1}"), nullptr);
 
     f.render (0, 1000);
     CHECK (f.L (10) == Approx (0.3f));
 
-    pitch.setProperty (ids::enabled, false, nullptr);
+    // Edits changed but not re-rendered yet: the stale render is not used.
+    f.ops.setSourcePitch (original, true, "{\"notes\":2}");
+    f.render (0, 1000);
+    CHECK (f.L (10) == Approx (0.5f));
+
+    // Undo brings back the edits the render was made from.
+    f.ops.undo();
+    f.render (0, 1000);
+    CHECK (f.L (10) == Approx (0.3f));
+
+    f.ops.setSourcePitch (original, false, "{\"notes\":1}");
     f.render (0, 1000);
     CHECK (f.L (10) == Approx (0.5f));
 }

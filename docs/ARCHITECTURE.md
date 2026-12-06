@@ -28,10 +28,28 @@ UI (message thread) ──EditOps──▶ Session (ValueTree + UndoManager) ─
 My Session/
   My Session.fermata          XML session (format version 1)
   My Session.fermata.autosave written every minute while there are unsaved changes
-  Audio/                      recorded, imported and rendered WAV files
+  Audio/                      recorded and imported WAV files
+  Audio/Pitch/                pitch-corrected renders (a cache: re-rendered if deleted)
   Peaks/                      waveform caches (safe to delete)
   Analysis/                   pitch analysis caches (safe to delete)
 ```
+
+## Pitch correction
+
+`PitchService` (`Source/Engine/PitchService.h`) connects the `pitchcore` library to sessions. It is compiled
+in when `libs/pitchcore` is present (`FERMATA_HAS_PITCHCORE`).
+
+- Each source has a `PITCH` node: `enabled` and `edits` (pitchcore `PitchEdit` as JSON) change undoably through
+  `EditOps::setSourcePitch`; `analysisFile`, `renderedSource` and `renderedEditsHash` are caches and never enter
+  the undo history.
+- `analyse()` runs on the job queue and writes `Analysis/<file>-<uid>.fpa`.
+- After an edit (300 ms debounce, or `renderNow()`), the corrected audio is rendered in the background to
+  `Audio/Pitch/` and added as a hidden source (`origin="rendered"`, `renderOf`, `editsHash`). The render is
+  length-preserving and sample-aligned, so every clip, fade and crossfade of the original stays valid.
+- Playback substitutes the render only while correction is enabled **and** its hash matches the current edits,
+  so a stale render is never heard; the original plays until the new render lands.
+- The last four renders per source are kept, so undo/redo of pitch edits switch back instantly.
+- UI code should hide sources with `origin == "rendered"` from source lists.
 
 ## Real-time rules (audio thread)
 
