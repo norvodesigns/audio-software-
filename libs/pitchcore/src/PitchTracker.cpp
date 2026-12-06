@@ -73,13 +73,15 @@ float YinFrameAnalyzer::analyze(const float* x, std::int64_t n, std::int64_t cen
     // Separate spectra of the two real signals, then form conj(A) * B in place.
     for (int k = 0; k <= N / 2; ++k) {
         const int kk = (N - k) % N;
-        const std::complex<double> zk = spectrum_[static_cast<size_t>(k)];
-        const std::complex<double> zn = std::conj(spectrum_[static_cast<size_t>(kk)]);
-        const std::complex<double> A = 0.5 * (zk + zn);
-        const std::complex<double> B = std::complex<double>(0.0, -0.5) * (zk - zn);
-        const std::complex<double> C = std::conj(A) * B;
-        spectrum_[static_cast<size_t>(k)] = C;
-        if (kk != k) spectrum_[static_cast<size_t>(kk)] = std::conj(C);
+        // Real arithmetic (see Fft.cpp): zn = conj(Z[N-k]), A = (zk + zn) / 2, B = -i (zk - zn) / 2,
+        // C = conj(A) * B.
+        const double zr = spectrum_[static_cast<size_t>(k)].real(), zi = spectrum_[static_cast<size_t>(k)].imag();
+        const double nr = spectrum_[static_cast<size_t>(kk)].real(), ni = -spectrum_[static_cast<size_t>(kk)].imag();
+        const double ar = 0.5 * (zr + nr), ai = 0.5 * (zi + ni);
+        const double br = 0.5 * (zi - ni), bi = -0.5 * (zr - nr);
+        const double cr = ar * br + ai * bi, ci = ar * bi - ai * br;
+        spectrum_[static_cast<size_t>(k)] = {cr, ci};
+        if (kk != k) spectrum_[static_cast<size_t>(kk)] = {cr, -ci};
     }
     fft_.inverse(spectrum_.data());
     for (int k = 0; k < N; ++k) corr_[static_cast<size_t>(k)] = spectrum_[static_cast<size_t>(k)].real();

@@ -23,10 +23,17 @@ Fft::Fft(int size) : n_(size) {
             if (i & (1 << b)) r |= 1 << (bits - 1 - b);
         bitrev_[static_cast<size_t>(i)] = r;
     }
-    twiddles_.resize(static_cast<size_t>(size / 2));
+    twRe_.resize(static_cast<size_t>(size - 1));
+    twIm_.resize(static_cast<size_t>(size - 1));
     const double pi = 3.14159265358979323846;
-    for (int k = 0; k < size / 2; ++k)
-        twiddles_[static_cast<size_t>(k)] = std::polar(1.0, -2.0 * pi * k / size);
+    for (int half = 1; half < size; half <<= 1) {
+        for (int k = 0; k < half; ++k) {
+            // Same angle as exp(-2 pi i k step / n) with step = n / (2 half), computed on the full grid.
+            const double angle = -2.0 * pi * static_cast<double>(k * (size / (2 * half))) / size;
+            twRe_[static_cast<size_t>(half - 1 + k)] = std::cos(angle);
+            twIm_[static_cast<size_t>(half - 1 + k)] = std::sin(angle);
+        }
+    }
 }
 
 void Fft::transform(std::complex<double>* data, bool inverse) const {
@@ -34,22 +41,32 @@ void Fft::transform(std::complex<double>* data, bool inverse) const {
         const int j = bitrev_[static_cast<size_t>(i)];
         if (j > i) std::swap(data[i], data[j]);
     }
-    for (int len = 2; len <= n_; len <<= 1) {
-        const int half = len / 2;
-        const int step = n_ / len;
+    // Plain real arithmetic on the interleaved array: std::complex multiplication goes through the
+    // slow NaN/inf-checking __muldc3 path unless fast-math is enabled.
+    double* d = reinterpret_cast<double*>(data);
+    const double sign = inverse ? -1.0 : 1.0;
+    for (int half = 1; half < n_; half <<= 1) {
+        const double* wre = twRe_.data() + (half - 1);
+        const double* wim = twIm_.data() + (half - 1);
+        const int len = 2 * half;
         for (int i = 0; i < n_; i += len) {
+            double* a = d + 2 * i;
+            double* b = d + 2 * (i + half);
             for (int k = 0; k < half; ++k) {
-                std::complex<double> w = twiddles_[static_cast<size_t>(k * step)];
-                if (inverse) w = std::conj(w);
-                const std::complex<double> t = w * data[i + k + half];
-                data[i + k + half] = data[i + k] - t;
-                data[i + k] += t;
+                const double wr = wre[k], wi = sign * wim[k];
+                const double br = b[2 * k], bi = b[2 * k + 1];
+                const double tr = wr * br - wi * bi, ti = wr * bi + wi * br;
+                const double ar = a[2 * k], ai = a[2 * k + 1];
+                b[2 * k] = ar - tr;
+                b[2 * k + 1] = ai - ti;
+                a[2 * k] = ar + tr;
+                a[2 * k + 1] = ai + ti;
             }
         }
     }
     if (inverse) {
         const double s = 1.0 / n_;
-        for (int i = 0; i < n_; ++i) data[i] *= s;
+        for (int i = 0; i < 2 * n_; ++i) d[i] *= s;
     }
 }
 
