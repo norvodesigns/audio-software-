@@ -28,7 +28,7 @@ struct PracticeOptions {
     int part = -1;                       ///< Part to follow; -1 = Score::defaultPart().
     double referenceHz = 441.0;          ///< Nominal A4.
     pitchcore::TargetStyle style = pitchcore::TargetStyle::Adaptive;
-    pitchcore::Tuning fixedTuning;       ///< For TargetStyle::Fixed.
+    pitchcore::Tuning fixedTuning;       ///< For TargetStyle::Fixed (its referenceHz is replaced by referenceHz).
     bool withPiano = false;
     pitchcore::TargetModelWeights targetWeights;
     pitchcore::RelativeOptions relative;

@@ -145,7 +145,20 @@ PracticeReport analysePractice(const float* const* channels, int numChannels, pi
     };
     for (int v = 0; v < V; ++v) {
         const auto& vis = al.visits[static_cast<size_t>(v)];
-        vStart[static_cast<size_t>(v)] = feats.frameSample(vis.startFrame);
+        // Leading silence (before the first note of a pass, or a pause the path spent waiting on
+        // this event) is not part of the note: start at the first sounding frame, snapped to the
+        // strongest onset nearby.
+        int f0 = vis.startFrame;
+        const int fEnd = std::max(vis.startFrame, vis.soundingEndFrame);
+        if (!vis.missed && f0 < feats.numFrames && feats.gate[static_cast<size_t>(f0)] < 0.5f) {
+            while (f0 < fEnd - 1 && feats.gate[static_cast<size_t>(f0)] < 0.5f) ++f0;
+            int bestF = f0;
+            float bestO = -1.0f;
+            for (int k = std::max(vis.startFrame, f0 - 3); k <= std::min(fEnd - 1, f0 + 3); ++k)
+                if (feats.onset[static_cast<size_t>(k)] > bestO) { bestO = feats.onset[static_cast<size_t>(k)]; bestF = k; }
+            f0 = bestF;
+        }
+        vStart[static_cast<size_t>(v)] = feats.frameSample(f0);
         vEnd[static_cast<size_t>(v)] = feats.frameSample(vis.soundingEndFrame);
     }
     for (int v = 1; v < V; ++v) {
@@ -315,6 +328,7 @@ PracticeReport analysePractice(const float* const* channels, int numChannels, pi
     tctx.keys = keys;
     tctx.style = o.style;
     tctx.fixedTuning = o.fixedTuning;
+    tctx.fixedTuning.referenceHz = o.referenceHz;  // one reference control for both styles
     tctx.withPiano = o.withPiano;
     tctx.weights = o.targetWeights;
     const auto targets = pitchcore::contextTargets(cn, tctx);

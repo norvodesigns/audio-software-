@@ -35,16 +35,24 @@ void Fft::forward(std::vector<std::complex<double>>& a) const {
         const int j = bitrev_[static_cast<size_t>(i)];
         if (i < j) std::swap(a[static_cast<size_t>(i)], a[static_cast<size_t>(j)]);
     }
+    // Plain real arithmetic: std::complex multiplication goes through the slow NaN/inf-checking
+    // path (__muldc3) unless the whole build uses fast-math.
+    double* d = reinterpret_cast<double*>(a.data());
+    const double* tw = reinterpret_cast<const double*>(twiddle_.data());
     for (int len = 2; len <= n_; len <<= 1) {
         const int half = len / 2;
         const int step = n_ / len;
         for (int i = 0; i < n_; i += len)
             for (int k = 0; k < half; ++k) {
-                const auto w = twiddle_[static_cast<size_t>(k * step)];
-                const auto u = a[static_cast<size_t>(i + k)];
-                const auto v = a[static_cast<size_t>(i + k + half)] * w;
-                a[static_cast<size_t>(i + k)] = u + v;
-                a[static_cast<size_t>(i + k + half)] = u - v;
+                const double wr = tw[2 * k * step], wi = tw[2 * k * step + 1];
+                double* u = d + 2 * (i + k);
+                double* v = d + 2 * (i + k + half);
+                const double vr = v[0] * wr - v[1] * wi;
+                const double vi = v[0] * wi + v[1] * wr;
+                v[0] = u[0] - vr;
+                v[1] = u[1] - vi;
+                u[0] += vr;
+                u[1] += vi;
             }
     }
 }
@@ -75,7 +83,10 @@ void magnitudeSpectrum(const float* signal, long long total, long long first, co
     }
     fft.forward(scratch);
     mag.resize(static_cast<size_t>(n / 2 + 1));
-    for (int k = 0; k <= n / 2; ++k) mag[static_cast<size_t>(k)] = std::abs(scratch[static_cast<size_t>(k)]);
+    for (int k = 0; k <= n / 2; ++k) {
+        const auto& c = scratch[static_cast<size_t>(k)];
+        mag[static_cast<size_t>(k)] = std::sqrt(c.real() * c.real() + c.imag() * c.imag());
+    }
 }
 
 void parabolicPeak(const std::vector<double>& mag, int k, double& binOut, double& logMagOut) {
