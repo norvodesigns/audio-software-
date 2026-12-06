@@ -418,7 +418,7 @@ std::vector<Finding> buildFindings(const Score& score, const PracticeReport& rep
             byClass[cls].add(*up, err);
         }
         static const std::map<int, std::string> names = {{3, "minor thirds"}, {4, "major thirds"}, {5, "fourths"}, {7, "fifths"},
-                                                         {8, "minor sixths"}, {9, "major sixths"}, {12, "octaves"}, {6, "tritones"}};
+                                                         {8, "minor sixths"}, {9, "major sixths"}, {12, "octaves"}};
         for (auto& [k, g] : byClass) {
             const auto it = names.find(k);
             if (it == names.end() || !g.significant(minEffect, 3)) continue;
