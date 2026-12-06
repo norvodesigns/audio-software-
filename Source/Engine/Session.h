@@ -160,6 +160,8 @@ struct PitchState
         <Project>/Audio/            recorded, imported and rendered audio (WAV)
         <Project>/Peaks/            waveform caches (safe to delete)
         <Project>/Analysis/         pitch analysis caches (safe to delete)
+        <Project>/Scores/           imported MusicXML scores for the Practice view
+        <Project>/Practice/         practice reports (JSON) and history.jsonl
     All file references are relative to the project folder so a project can move between
     macOS and Windows.
 */
@@ -189,6 +191,8 @@ public:
     juce::File getAudioFolder() const                 { return projectSubfolder ("Audio"); }
     juce::File getPeaksFolder() const                 { return projectSubfolder ("Peaks"); }
     juce::File getAnalysisFolder() const              { return projectSubfolder ("Analysis"); }
+    juce::File getScoresFolder() const                { return projectSubfolder ("Scores"); }
+    juce::File getPracticeFolder() const              { return projectSubfolder ("Practice"); }
 
     /** Converts between project-relative ('/'-separated) and absolute paths. */
     juce::File resolvePath (const juce::String& relativePath) const;

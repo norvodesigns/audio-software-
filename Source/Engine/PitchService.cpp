@@ -1,4 +1,5 @@
 #include "PitchService.h"
+#include "MonoDecode.h"
 
 #include <set>
 
@@ -24,32 +25,6 @@ namespace
 
    #if FERMATA_HAS_PITCHCORE
     constexpr int chunk = 1 << 16;
-
-    /** Decodes a whole source into the channel average, as pitchcore::analyze() mixes it. */
-    juce::Result decodeMono (const SourceReader& reader, int numChannels, SampleTime length, Job& job,
-                             float progressFrom, float progressTo, std::vector<float>& mono)
-    {
-        mono.assign ((size_t) length, 0.0f);
-        juce::AudioBuffer<float> block (numChannels, chunk);
-        const float g = 1.0f / static_cast<float> (numChannels);
-
-        for (SampleTime pos = 0; pos < length; pos += chunk)
-        {
-            if (job.cancelRequested.load())
-                return juce::Result::fail (cancelledMessage);
-
-            const int n = static_cast<int> (juce::jmin<SampleTime> (chunk, length - pos));
-            reader.read (block.getArrayOfWritePointers(), numChannels, pos, n);
-            for (int ch = 0; ch < numChannels; ++ch)
-            {
-                const auto* src = block.getReadPointer (ch);
-                for (int i = 0; i < n; ++i)
-                    mono[(size_t) (pos + i)] += src[i] * g;
-            }
-            job.progress = progressFrom + (progressTo - progressFrom) * static_cast<float> (pos + n) / static_cast<float> (length);
-        }
-        return juce::Result::ok();
-    }
 
     pitchcore::AnalysisSettings settingsFor (PitchService::Instrument instrument)
     {
@@ -204,8 +179,8 @@ std::shared_ptr<Job> PitchService::analyse (Uid source, Instrument instrument, s
     auto work = [reader, channels, length, rate, settings, file, result] (Job& job) -> juce::Result
     {
         std::vector<float> mono;
-        if (auto r = decodeMono (*reader, channels, length, job, 0.0f, 0.3f, mono); r.failed())
-            return r;
+        if (! decodeMonoAverage (*reader, channels, length, mono, &job.cancelRequested, &job.progress, 0.0f, 0.3f))
+            return juce::Result::fail (cancelledMessage);
 
         try
         {

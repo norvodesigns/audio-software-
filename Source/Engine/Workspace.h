@@ -8,6 +8,7 @@
 #include "EditOps.h"
 #include "JobQueue.h"
 #include "PitchService.h"
+#include "PracticeService.h"
 #include "Session.h"
 #include "SourceManager.h"
 #include "WaveformCache.h"
@@ -42,6 +43,7 @@ public:
     WaveformCache& getWaveforms() noexcept               { return *waveforms; }
     JobQueue& getJobs() noexcept                         { return jobs; }
     PitchService& getPitch() noexcept                    { return *pitch; }
+    PracticeService& getPractice() noexcept              { return *practice; }
     SourceManager& getSources() noexcept                 { return *sources; }
     juce::AudioDeviceManager& getDeviceManager() noexcept { return deviceManager; }
     juce::AudioFormatManager& getFormatManager() noexcept { return formatManager; }
@@ -103,6 +105,7 @@ private:
     std::unique_ptr<WaveformCache> waveforms;
     JobQueue jobs;
     std::unique_ptr<PitchService> pitch;
+    std::unique_ptr<PracticeService> practice;
 
     std::unique_ptr<Session> session;
     std::unique_ptr<EditOps> editOps;

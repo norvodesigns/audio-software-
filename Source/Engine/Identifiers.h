@@ -23,6 +23,7 @@ FERMATA_IDENTIFIER (MARKER)
 FERMATA_IDENTIFIER (PITCH)
 FERMATA_IDENTIFIER (SOURCE_DEST)
 FERMATA_IDENTIFIER (UI_STATE)
+FERMATA_IDENTIFIER (PRACTICE)
 
 // Session
 FERMATA_IDENTIFIER (formatVersion)
@@ -79,6 +80,10 @@ FERMATA_IDENTIFIER (renderedSource)
 FERMATA_IDENTIFIER (renderedEditsHash)
 FERMATA_IDENTIFIER (renderOf)    // on a rendered SOURCE: the source it was rendered from
 FERMATA_IDENTIFIER (editsHash)   // on a rendered SOURCE: hash of the edits it holds
+
+// Practice (child of SESSION; settings, not undoable)
+FERMATA_IDENTIFIER (scoreFile)
+FERMATA_IDENTIFIER (referenceHz)
 
 // Source/destination edit points
 FERMATA_IDENTIFIER (sourceTake)

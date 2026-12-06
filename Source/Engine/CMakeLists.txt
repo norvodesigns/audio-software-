@@ -11,8 +11,11 @@ add_library(fermata_engine STATIC
     JobQueue.h
     Meters.cpp
     Meters.h
+    MonoDecode.h
     PitchService.cpp
     PitchService.h
+    PracticeService.cpp
+    PracticeService.h
     RenderGraph.cpp
     RenderGraph.h
     Session.cpp
@@ -34,4 +37,9 @@ target_link_libraries(fermata_engine
 if(TARGET pitchcore::pitchcore)
     target_link_libraries(fermata_engine PUBLIC pitchcore::pitchcore)
     target_compile_definitions(fermata_engine PUBLIC FERMATA_HAS_PITCHCORE=1)
+endif()
+
+if(TARGET practicecore::practicecore)
+    target_link_libraries(fermata_engine PUBLIC practicecore::practicecore)
+    target_compile_definitions(fermata_engine PUBLIC FERMATA_HAS_PRACTICECORE=1)
 endif()

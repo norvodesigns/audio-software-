@@ -32,6 +32,11 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/libs/pitchcore/CMakeLists.txt")
     add_subdirectory(libs/pitchcore)
 endif()
 
+# Practice view analysis (owned by the practice workstream; needs pitchcore). Optional until it lands.
+if(TARGET pitchcore::pitchcore AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/libs/practicecore/CMakeLists.txt")
+    add_subdirectory(libs/practicecore)
+endif()
+
 add_subdirectory(Source/Engine)
 
 if(FERMATA_BUILD_APP)

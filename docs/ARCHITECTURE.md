@@ -32,6 +32,8 @@ My Session/
   Audio/Pitch/                pitch-corrected renders (a cache: re-rendered if deleted)
   Peaks/                      waveform caches (safe to delete)
   Analysis/                   pitch analysis caches (safe to delete)
+  Scores/                     MusicXML scores imported for the Practice view
+  Practice/                   practice reports (<take>-<uid>.json) and history.jsonl
 ```
 
 ## Pitch correction
@@ -51,6 +53,17 @@ in when `libs/pitchcore` is present (`FERMATA_HAS_PITCHCORE`).
   so a stale render is never heard; the original plays until the new render lands.
 - The last four renders per source are kept, so undo/redo of pitch edits switch back instantly.
 - UI code should hide sources with `origin == "rendered"` from source lists.
+
+## Practice view
+
+`PracticeService` (`Source/Engine/PracticeService.h`, `Workspace::getPractice()`) connects `practicecore` (practice
+workstream) to sessions; compiled when `libs/practicecore` is present (`FERMATA_HAS_PRACTICECORE`).
+
+- `importScore()` copies a MusicXML/.mxl score into `Scores/`; the session's `PRACTICE` node holds its relative path
+  and the reference A (`referenceHz`, default 441). Both are settings, not undoable edits.
+- `analyseTake()` runs on the job queue, reuses the Pitch page's analysis of the take when there is one, keeps the
+  report in memory, writes `Practice/<take>-<uid>.json` and appends a line to `Practice/history.jsonl`.
+- `getPitchSuggestions()` gives the Pitch page's per-note arrows from the same report.
 
 ## Real-time rules (audio thread)
 
