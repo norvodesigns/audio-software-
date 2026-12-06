@@ -60,6 +60,13 @@ public:
                         int thumbStart, int thumbSize, bool isMouseOver, bool isMouseDown) override;
     int getDefaultScrollbarWidth() override { return 10; }
 
+    // Alerts: a quiet panel with a slim accent instead of a large icon
+    void drawAlertBox (juce::Graphics&, juce::AlertWindow&, const juce::Rectangle<int>& textArea, juce::TextLayout&) override;
+    juce::Font getAlertWindowTitleFont() override;
+    juce::Font getAlertWindowMessageFont() override;
+    juce::Font getAlertWindowFont() override;
+    int getAlertWindowButtonHeight() override { return 34; }
+
 };
 
 } // namespace fermata::ui

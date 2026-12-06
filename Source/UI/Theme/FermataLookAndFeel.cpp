@@ -56,6 +56,10 @@ FermataLookAndFeel::FermataLookAndFeel()
     setColour (TooltipWindow::backgroundColourId, palette::controlHi);
     setColour (TooltipWindow::textColourId,       palette::text);
     setColour (TooltipWindow::outlineColourId,    palette::lineStrong);
+
+    setColour (AlertWindow::backgroundColourId, palette::raised);
+    setColour (AlertWindow::textColourId,       palette::text);
+    setColour (AlertWindow::outlineColourId,    palette::lineStrong);
 }
 
 void FermataLookAndFeel::setBipolar (juce::Slider& s, bool shouldBeBipolar)
@@ -403,5 +407,37 @@ void FermataLookAndFeel::drawScrollbar (juce::Graphics& g, juce::ScrollBar&, int
     g.setColour (isMouseDown ? palette::textSubtle : (isMouseOver ? palette::lineStrong.brighter (0.2f) : palette::lineStrong));
     g.fillRoundedRectangle (t, juce::jmin (t.getWidth(), t.getHeight()) * 0.5f);
 }
+
+//==============================================================================
+void FermataLookAndFeel::drawAlertBox (juce::Graphics& g, juce::AlertWindow& alert,
+                                       const juce::Rectangle<int>&, juce::TextLayout& textLayout)
+{
+    const auto bounds = alert.getLocalBounds();
+    g.fillAll (alert.findColour (juce::AlertWindow::backgroundColourId));
+    g.setColour (alert.findColour (juce::AlertWindow::outlineColourId));
+    g.drawRect (bounds, 1);
+
+    const auto type = alert.getAlertType();
+    const auto hasIcon = type != juce::MessageBoxIconType::NoIcon;
+
+    if (hasIcon)
+    {
+        // Record red only for warnings, brass for questions and information.
+        g.setColour (type == juce::MessageBoxIconType::WarningIcon ? palette::record : palette::brass);
+        g.fillRect (bounds.reduced (1).removeFromLeft (3));
+    }
+
+    // AlertWindow sizes itself with room for a large icon on the left; the text starts at the
+    // normal inset instead and that room becomes breathing space on the right.
+    const auto left = hasIcon ? 28 : 0;
+    const auto right = hasIcon ? 28 : 0;
+    g.setColour (alert.findColour (juce::AlertWindow::textColourId));
+    textLayout.draw (g, juce::Rectangle<int> (bounds.getX() + left, 26, bounds.getWidth() - left - right,
+                                              bounds.getHeight() - getAlertWindowButtonHeight() - 20).toFloat());
+}
+
+juce::Font FermataLookAndFeel::getAlertWindowTitleFont()   { return Typography::ui (16.0f, Weight::semibold); }
+juce::Font FermataLookAndFeel::getAlertWindowMessageFont() { return Typography::ui (14.0f); }
+juce::Font FermataLookAndFeel::getAlertWindowFont()        { return Typography::ui (13.0f); }
 
 } // namespace fermata::ui

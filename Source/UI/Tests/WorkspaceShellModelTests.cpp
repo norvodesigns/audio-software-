@@ -116,7 +116,7 @@ TEST_CASE ("Tracks become input cards and mixer strips", "[ui][adapter]")
     CHECK (m.getTransportState().armed);
 
     m.setInputMonitoring (1, true);
-    CHECK (TrackData::fromTree (f.session().findTrack (room)).monitor == MonitorMode::autoMode);
+    CHECK (TrackData::fromTree (f.session().findTrack (room)).monitor == MonitorMode::on);
 
     m.setStripMute (1, true);
     m.setStripPan (0, -0.5f);
@@ -269,6 +269,17 @@ TEST_CASE ("Recording without an interface explains what to do", "[ui][adapter]"
     CHECK_FALSE (m.getTransportState().recording);
 }
 
+TEST_CASE ("Pressing record with no interface doesn't create a project", "[ui][adapter]")
+{
+    Fixture f;
+    f.model->perform (ui::TransportCommand::record);
+
+    REQUIRE (f.errors.size() == 1);
+    CHECK (f.errors[0].contains ("Audio settings"));
+    CHECK_FALSE (f.workspace->sessionHasFile());
+    CHECK (f.session().getTracks().empty());
+}
+
 TEST_CASE ("Opening another session re-attaches to it", "[ui][adapter]")
 {
     Fixture f;
@@ -292,4 +303,64 @@ TEST_CASE ("Opening another session re-attaches to it", "[ui][adapter]")
     f.workspace->dispatchPendingMessages();
     m.endGesture();
     CHECK (m.getNumStrips() == 1);
+}
+
+TEST_CASE ("Take waveforms read the take's audio at its place on the timeline", "[ui][adapter]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    REQUIRE (f.workspace->newSession (f.folder, "Waveforms", 48000.0).wasOk());
+    f.workspace->dispatchPendingMessages();
+
+    // Ten seconds at a steady half scale.
+    auto file = f.session().getAudioFolder().getChildFile ("steady.wav");
+    REQUIRE (file.getParentDirectory().createDirectory().wasOk());
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+        auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}
+                                                       .withSampleRate (48000.0)
+                                                       .withNumChannels (1)
+                                                       .withBitsPerSample (32)
+                                                       .withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint));
+        REQUIRE (writer != nullptr);
+        juce::AudioBuffer<float> buffer (1, 48000);
+        for (int i = 0; i < buffer.getNumSamples(); ++i)
+            buffer.setSample (0, i, 0.5f);
+        for (int s = 0; s < 10; ++s)
+            REQUIRE (writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples()));
+    }
+
+    const auto track = f.ops().addTrack ("Violin", 1, 0);
+    SourceData src;
+    src.file = f.session().makeRelativePath (file);
+    src.numChannels = 1;
+    src.length = 480000;
+    src.sampleRate = 48000.0;
+    src.origin = "recorded";
+    src.take = f.session().allocateTakeNumber();
+    const auto source = f.ops().addSource (src);
+
+    // The clip plays seconds 1..6 of the file, placed at 2 s on the timeline.
+    ClipData clip;
+    clip.source = source;
+    clip.lane = 1;
+    clip.start = 96000;
+    clip.offset = 48000;
+    clip.length = 240000;
+    clip.take = src.take;
+    REQUIRE (f.ops().addClip (track, clip) != 0);
+
+    REQUIRE (m.getNumTakeLanes() == 1);
+    const auto* wave = m.getTakeWaveform (0);
+    REQUIRE (wave != nullptr);
+
+    // At under 256 samples per bin the cache reads the audio directly, so no background build is needed.
+    std::vector<ui::WaveformSource::Bin> bins;
+    wave->getBins (0, 48000, 1000, 128.0, bins);   // timeline 1 s .. 3.67 s
+    REQUIRE (bins.size() == 1000);
+    CHECK (bins[100].max == 0.0f);                 // before the clip starts at 2 s
+    CHECK (bins[500].max == Approx (0.5f));        // inside the clip
+    CHECK (bins[500].min == Approx (0.5f));
+    CHECK (bins[500].rms == Approx (0.5f).margin (0.01));
 }

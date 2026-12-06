@@ -3,6 +3,8 @@
 #include <map>
 #include <optional>
 
+#include <juce_gui_basics/juce_gui_basics.h>
+
 #include "Engine/Workspace.h"
 #include "../Model/UiModel.h"
 

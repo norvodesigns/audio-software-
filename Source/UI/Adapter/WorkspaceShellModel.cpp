@@ -242,7 +242,7 @@ WorkspaceShellModel::WorkspaceShellModel (Workspace& ws)
                                           .withIconType (juce::MessageBoxIconType::WarningIcon)
                                           .withTitle (title)
                                           .withMessage (message)
-                                          .withButton ("OK"),
+                                          .withButton ("OK", 0),
                                       nullptr);
     };
 
@@ -583,7 +583,7 @@ void WorkspaceShellModel::setInputMonitoring (int input, bool on)
     EditOps::Gesture g (ops(), on ? "Monitor Input" : "Stop Monitoring");
 
     if (const auto track = trackForInput (input, on))
-        ops().setTrackMonitor (track, on ? MonitorMode::autoMode : MonitorMode::off);
+        ops().setTrackMonitor (track, on ? MonitorMode::on : MonitorMode::off);
 }
 
 //==============================================================================
@@ -666,9 +666,26 @@ void WorkspaceShellModel::perform (TransportCommand command)
                 break;
             }
 
+            // Check what the user can fix before Workspace::startRecording, which saves an
+            // untitled session into a new project folder before it looks at the device.
+            if (! e.getDeviceStatus().open)
+            {
+                if (showError)
+                    showError ("Couldn't start recording",
+                               "No audio interface is connected. Choose yours in Audio settings, then press record again.");
+                break;
+            }
+
             // A brand-new session: record the first input rather than asking to arm it first.
             if (tracks().empty() && getNumInputs() > 0)
                 setInputArmed (0, true);
+
+            if (! getTransportState().armed)
+            {
+                if (showError)
+                    showError ("Nothing to record", "Arm an input first with the round button on its card.");
+                break;
+            }
 
             report ("Couldn't start recording", workspace.startRecording());
             break;

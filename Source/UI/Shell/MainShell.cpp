@@ -85,11 +85,12 @@ bool MainShell::keyPressed (const juce::KeyPress& key)
 
     if (mods.isCommandDown())
     {
-        const auto c = key.getTextCharacter();
+        // The key code, not the text character: with Ctrl held, some platforms report no character.
+        const auto code = key.getKeyCode();
 
-        if (c >= '1' && c <= '5')
+        if (code >= '1' && code <= '5')
         {
-            setWorkspace (c - '1');
+            setWorkspace (code - '1');
             return true;
         }
 
