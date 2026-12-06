@@ -226,6 +226,7 @@ PracticeReport analysePractice(const float* const* channels, int numChannels, pi
             pn.sounding = sn.sounding;
             pn.voice = static_cast<int>(vi);
             pn.doubleStop = chord;
+            pn.chordSize = static_cast<int>(evNotes.size());
             pn.grace = sn.grace;
             pn.missed = vis.missed;
             pn.start = s0;
@@ -335,6 +336,21 @@ PracticeReport analysePractice(const float* const* channels, int numChannels, pi
         c.id = static_cast<std::uint64_t>(pn.id);
         c.start = pn.start;
         c.end = std::max(pn.end, pn.start + 1);
+        if (pn.chordSize >= 3) {
+            // Chords of 3-4 notes are broken: the lower notes are played first, one after the
+            // other, and only the top two sound together. Only those two are tuned as a harmonic
+            // interval; the lower ones melodically.
+            const int lower = pn.chordSize - 2;
+            const double len = static_cast<double>(c.end - c.start);
+            const double each = std::min(0.15 * sr, 0.4 * len / lower);
+            if (pn.voice >= 2) {
+                const int order = pn.chordSize - 1 - pn.voice;  // 0 = lowest, played first
+                c.start = pn.start + static_cast<pitchcore::SampleIndex>(order * each);
+                c.end = c.start + std::max<pitchcore::SampleIndex>(1, static_cast<pitchcore::SampleIndex>(each));
+            } else {
+                c.start = pn.start + static_cast<pitchcore::SampleIndex>(lower * each);
+            }
+        }
         c.midi = pn.sounding.midi();
         c.spelling = pn.sounding.spelling();
         const auto& ks = score.measures[static_cast<size_t>(pn.measure)].key;

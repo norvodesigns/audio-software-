@@ -67,6 +67,7 @@ struct PerformedNote {
     SpelledPitch sounding;
     int voice = 0;              ///< 0 = top voice; chords number lower voices 1, 2...
     bool doubleStop = false;
+    int chordSize = 1;          ///< Notes attacked together (3+ = a chord the player breaks).
     bool grace = false;
     bool missed = false;        ///< Not played (skipped).
     bool wrongNote = false;     ///< A different pitch was played.

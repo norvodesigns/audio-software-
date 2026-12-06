@@ -406,12 +406,12 @@ std::vector<Finding> buildFindings(const Score& score, const PracticeReport& rep
             if (n->doubleStop) byVisit[n->visit].push_back(n);
         for (auto& [v, list] : byVisit) {
             if (list.size() < 2) continue;
+            // The two notes that sound together: a double stop, or the top two of a broken chord.
+            std::sort(list.begin(), list.end(),
+                      [](const PerformedNote* a, const PerformedNote* b) { return a->sounding.midi() > b->sounding.midi(); });
             const PerformedNote* up = list[0];
-            const PerformedNote* lo = list[0];
-            for (auto* n : list) {
-                if (n->sounding.midi() > up->sounding.midi()) up = n;
-                if (n->sounding.midi() < lo->sounding.midi()) lo = n;
-            }
+            const PerformedNote* lo = list[1];
+            if (up->voice != 0 || lo->voice != 1) continue;  // one of the top two was not judged
             const int semis = up->sounding.midi() - lo->sounding.midi();
             const int cls = semis % 12 == 0 ? 12 : semis % 12;
             const double err = (up->measuredCents - lo->measuredCents) - (up->targetCents - lo->targetCents);
@@ -426,6 +426,15 @@ std::vector<Finding> buildFindings(const Score& score, const PracticeReport& rep
             f.title = "Double-stop " + it->second + " are too " + (g.mean() > 0 ? "wide" : "narrow");
             f.evidence = std::to_string(g.agreeing()) + " of " + std::to_string(g.count()) + " double-stop " + it->second + " were " +
                          (g.mean() > 0 ? "wider" : "narrower") + " than a pure (beatless) interval, by " + fmtCents(std::abs(g.mean()), false) + ".";
+            // Name the tuning they match, when they match one: that is usually the habit to change.
+            static const std::map<int, std::pair<double, double>> offsets = {  // (equal - just, Pythagorean - just)
+                {3, {-15.6, -21.5}}, {4, {13.7, 21.5}}, {8, {-13.7, -21.5}}, {9, {15.6, 21.5}}};
+            if (const auto tuned = offsets.find(k); tuned != offsets.end()) {
+                if (std::abs(g.mean() - tuned->second.first) <= 4.0)
+                    f.evidence += " That is close to equal temperament (piano tuning).";
+                else if (std::abs(g.mean() - tuned->second.second) <= 4.0)
+                    f.evidence += " That is close to Pythagorean tuning (stacked fifths), which suits melody but beats in a chord.";
+            }
             f.action = std::string("Listen for the beats to stop: ") + (g.mean() > 0 ? "bring the notes closer" : "spread the notes apart") +
                        ", usually by moving the upper note.";
             out.push_back(f);

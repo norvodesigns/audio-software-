@@ -227,7 +227,7 @@ std::string toJson(const PracticeReport& r, const Score& score) {
         j.ki("measure", n.measure).kv("bar", n.measureNumber).ki("page", n.page).ki("system", n.system)
             .kd("beat", n.beat, 3).ki("pass", n.pass).ki("voice", n.voice)
             .kv("written", n.written.name()).kv("sounding", n.sounding.name())
-            .kb("doubleStop", n.doubleStop).kb("grace", n.grace).kb("missed", n.missed).kb("wrongNote", n.wrongNote);
+            .kb("doubleStop", n.doubleStop).ki("chordSize", n.chordSize).kb("grace", n.grace).kb("missed", n.missed).kb("wrongNote", n.wrongNote);
         if (n.wrongNote) j.ki("playedMidi", n.playedMidi);
         j.ki("start", n.start).ki("end", n.end).kd("alignConfidence", n.alignConfidence, 2);
         j.kb("measured", n.measured);
