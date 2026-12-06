@@ -486,3 +486,68 @@ TEST_CASE ("M adds a marker at the playhead", "[ui][adapter]")
     CHECK (markers[1].name == "Marker 2");
     CHECK (m.getMarkers().size() == 2);
 }
+
+TEST_CASE ("Export renders the session with the chosen format", "[ui][adapter]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    REQUIRE (f.workspace->newSession (f.folder, "Export", 48000.0).wasOk());
+    f.workspace->dispatchPendingMessages();
+
+    juce::String failure;
+    ui::ExportOptions options;
+    options.file = f.folder.getChildFile ("empty.wav");
+    m.exportMix (options, [&] (juce::Result r, juce::String) { failure = r.getErrorMessage(); });
+    CHECK (failure.contains ("nothing to export"));
+
+    // One second at half scale on the comp lane.
+    auto file = f.session().getAudioFolder().getChildFile ("tone.wav");
+    REQUIRE (file.getParentDirectory().createDirectory().wasOk());
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+        auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}
+                                                       .withSampleRate (48000.0).withNumChannels (1).withBitsPerSample (24));
+        REQUIRE (writer != nullptr);
+        juce::AudioBuffer<float> buffer (1, 48000);
+        for (int i = 0; i < buffer.getNumSamples(); ++i)
+            buffer.setSample (0, i, 0.5f * std::sin ((float) i * 0.05f));
+        REQUIRE (writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples()));
+    }
+
+    const auto track = f.ops().addTrack ("Violin", 1, 0);
+    SourceData src;
+    src.file = f.session().makeRelativePath (file);
+    src.numChannels = 1;
+    src.length = 48000;
+    src.sampleRate = 48000.0;
+    src.origin = "imported";
+    ClipData clip;
+    clip.source = f.ops().addSource (src);
+    clip.length = 48000;
+    REQUIRE (f.ops().addClip (track, clip) != 0);
+
+    m.setLoudnessTarget (-14.0f, -1.0f);
+    CHECK (m.getLoudness().targetLufs == Approx (-14.0f));
+    CHECK (m.getDefaultExportFolder() == f.session().getProjectFolder().getChildFile ("Exports"));
+
+    options.file = m.getDefaultExportFolder().getChildFile ("Export.wav");
+    options.bitDepth = 16;
+    options.sampleRate = 44100.0;
+    options.normalisePeaks = true;
+    m.exportMix (options, {});
+
+    for (int i = 0; i < 500 && m.isExporting(); ++i)
+        juce::Thread::sleep (20);
+
+    REQUIRE_FALSE (m.isExporting());
+    REQUIRE (options.file.existsAsFile());
+
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (options.file));
+    REQUIRE (reader != nullptr);
+    CHECK (reader->sampleRate == Approx (44100.0));
+    CHECK (reader->bitsPerSample == 16);
+    CHECK (reader->lengthInSamples == Approx (44100).margin (64));
+}

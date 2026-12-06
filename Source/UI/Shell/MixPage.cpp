@@ -1,4 +1,5 @@
 #include "MixPage.h"
+#include "MainShell.h"
 #include "../Model/AudioMath.h"
 
 namespace fermata::ui
@@ -212,15 +213,36 @@ public:
                               juce::String (juce::CharPointer_UTF8 ("Broadcast \xc2\xb7 \xe2\x88\x92" "23 LUFS \xc2\xb7 \xe2\x88\x92" "1 dBTP")) }, 1);
         target.setSelectedId (1, juce::dontSendNotification);
         target.setTitle ("Loudness target");
+        target.onChange = [this]
+        {
+            const float targets[] = { -18.0f, -14.0f, -23.0f };
+            model.setLoudnessTarget (targets[juce::jlimit (0, 2, target.getSelectedItemIndex())], -1.0f);
+            refresh();
+        };
         addAndMakeVisible (target);
 
         setVariant (exportButton, ButtonVariant::primary);
+        exportButton.onClick = [this]
+        {
+            if (auto* shell = findParentComponentOfClass<MainShell>())
+                shell->getCommands().getManager().invokeDirectly (CommandIDs::exportMix, true);
+        };
         addAndMakeVisible (exportButton);
     }
 
     void refresh()
     {
         reading = model.getLoudness();
+
+        const auto id = juce::approximatelyEqual (reading.targetLufs, -14.0f) ? 2
+                      : (juce::approximatelyEqual (reading.targetLufs, -23.0f) ? 3 : 1);
+        if (target.getSelectedId() != id)
+            target.setSelectedId (id, juce::dontSendNotification);
+
+        const auto exporting = model.isExporting();
+        exportButton.setEnabled (! exporting);
+        exportButton.setButtonText (exporting ? juce::String (juce::roundToInt (model.getExportProgress() * 100.0f)) + "%"
+                                              : juce::String ("Export"));
         repaint();
     }
 
@@ -312,7 +334,9 @@ public:
         g.drawText ("Deliver", d.removeFromTop (d.getHeight() / 2), juce::Justification::bottomLeft, false);
         g.setColour (palette::textSubtle);
         g.setFont (Typography::ui (12.0f));
-        g.drawText ("96 kHz / 24-bit master, plus a dithered 44.1 kHz / 16-bit CD version", d, juce::Justification::topLeft, true);
+        g.drawText (model.isExporting() ? juce::String ("Rendering the mix...")
+                                        : juce::String ("WAV, AIFF or FLAC master of the whole session"),
+                    d, juce::Justification::topLeft, true);
     }
 
     void resized() override

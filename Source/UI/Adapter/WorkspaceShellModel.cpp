@@ -16,6 +16,11 @@ namespace
     const juce::Identifier noteProperty  { "note" };
     const juce::Identifier verdictProperty { "verdict" };
 
+    // Mix settings kept with the session (UI state)
+    const juce::Identifier mixType { "MIX" };
+    const juce::Identifier targetLufsProperty { "targetLufs" };
+    const juce::Identifier targetTruePeakProperty { "targetTruePeak" };
+
     const juce::String dot (juce::CharPointer_UTF8 (" \xc2\xb7 "));
     const juce::String enDash (juce::CharPointer_UTF8 ("\xe2\x80\x93"));
 
@@ -1294,7 +1299,80 @@ LoudnessReading WorkspaceShellModel::getLoudness() const
     }
 
     l.shortTermHistory = loudnessHistory;
+
+    const auto mix = session().getState().getChildWithName (ids::UI_STATE).getChildWithName (mixType);
+    l.targetLufs = (float) mix.getProperty (targetLufsProperty, -18.0);
+    l.targetTruePeak = (float) mix.getProperty (targetTruePeakProperty, -1.0);
     return l;
+}
+
+void WorkspaceShellModel::setLoudnessTarget (float lufs, float truePeakDb)
+{
+    auto mix = session().getUiState().getOrCreateChildWithName (mixType, nullptr);
+    mix.setProperty (targetLufsProperty, lufs, nullptr);
+    mix.setProperty (targetTruePeakProperty, truePeakDb, nullptr);
+}
+
+juce::File WorkspaceShellModel::getDefaultExportFolder() const
+{
+    return workspace.sessionHasFile() ? session().getProjectFolder().getChildFile ("Exports")
+                                      : juce::File::getSpecialLocation (juce::File::userMusicDirectory);
+}
+
+bool WorkspaceShellModel::isExporting() const
+{
+    return exportJob != nullptr && ! exportJob->isFinished();
+}
+
+float WorkspaceShellModel::getExportProgress() const
+{
+    return exportJob != nullptr ? exportJob->getProgress() : 0.0f;
+}
+
+void WorkspaceShellModel::exportMix (const ExportOptions& options, std::function<void (juce::Result, juce::String)> done)
+{
+    if (isExporting())
+    {
+        if (done) done (juce::Result::fail ("An export is already running."), {});
+        return;
+    }
+
+    if (session().getContentEnd() <= 0)
+    {
+        if (done) done (juce::Result::fail ("There's nothing to export yet. Record or import something first."), {});
+        return;
+    }
+
+    if (auto r = options.file.getParentDirectory().createDirectory(); r.failed())
+    {
+        if (done) done (r, {});
+        return;
+    }
+
+    ExportSettings settings;
+    settings.file = options.file;
+    settings.format = options.format == ExportOptions::Format::aiff ? ExportSettings::Format::aiff
+                    : options.format == ExportOptions::Format::flac ? ExportSettings::Format::flac
+                                                                    : ExportSettings::Format::wav;
+    settings.bitDepth = options.bitDepth == 32 && settings.format != ExportSettings::Format::wav ? 24 : options.bitDepth;
+    settings.sampleRate = options.sampleRate;
+    settings.dither = settings.bitDepth < 32;
+
+    if (options.normalisePeaks)
+        settings.normalizeToTruePeakDb = getLoudness().targetTruePeak;
+
+    const auto file = options.file;
+    exportJob = workspace.exportMix (settings, [done, file] (juce::Result r, ExportReport report)
+    {
+        juce::String summary;
+
+        if (r.wasOk())
+            summary << file.getFileName() << dot << formatDb (report.loudness.integrated) << " LUFS" << dot
+                    << formatDb (report.loudness.truePeakDb) << " dBTP";
+
+        if (done)
+            done (r, summary);
+    });
 }
 
 } // namespace fermata::ui

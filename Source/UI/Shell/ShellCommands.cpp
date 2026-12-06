@@ -1,6 +1,7 @@
 #include "ShellCommands.h"
 #include "MainShell.h"
 #include "InputMenus.h"
+#include "../Model/AudioMath.h"
 
 namespace fermata::ui
 {
@@ -37,7 +38,7 @@ ShellCommands::~ShellCommands()
 void ShellCommands::getAllCommands (juce::Array<juce::CommandID>& ids)
 {
     ids.addArray ({ CommandIDs::newSession, CommandIDs::openSession, CommandIDs::saveSession, CommandIDs::saveSessionAs,
-                    CommandIDs::importAudio, CommandIDs::audioSettings,
+                    CommandIDs::importAudio, CommandIDs::exportMix, CommandIDs::audioSettings,
                     CommandIDs::undo, CommandIDs::redo, CommandIDs::addMarker,
                     CommandIDs::playStop, CommandIDs::record, CommandIDs::goToStart, CommandIDs::toggleLoop,
                     CommandIDs::showRecord, CommandIDs::showComp, CommandIDs::showEdit, CommandIDs::showPitch, CommandIDs::showMix });
@@ -72,6 +73,12 @@ void ShellCommands::getCommandInfo (juce::CommandID id, juce::ApplicationCommand
         case CommandIDs::importAudio:
             info.setInfo ("Import Audio...", "Adds audio files at the playhead, each on its own track", "File", 0);
             info.addDefaultKeypress ('i', cmd);
+            break;
+
+        case CommandIDs::exportMix:
+            info.setInfo ("Export Mix...", "Renders the mix to a WAV, AIFF or FLAC file", "File", 0);
+            info.addDefaultKeypress ('e', cmd);
+            info.setActive (! model.isExporting() && ! t.recording);
             break;
 
         case CommandIDs::audioSettings:
@@ -155,6 +162,7 @@ bool ShellCommands::perform (const InvocationInfo& info)
         case CommandIDs::saveSession:    saveSession(); break;
         case CommandIDs::saveSessionAs:  saveSessionAs(); break;
         case CommandIDs::importAudio:    importAudio(); break;
+        case CommandIDs::exportMix:      exportMix(); break;
         case CommandIDs::audioSettings:  model.showAudioSettings(); break;
 
         case CommandIDs::undo:
@@ -252,6 +260,7 @@ juce::PopupMenu ShellCommands::fileMenu()
     m.addCommandItem (&manager, CommandIDs::saveSessionAs);
     m.addSeparator();
     m.addCommandItem (&manager, CommandIDs::importAudio);
+    m.addCommandItem (&manager, CommandIDs::exportMix);
     m.addSeparator();
     m.addCommandItem (&manager, CommandIDs::audioSettings);
     return m;
@@ -486,6 +495,112 @@ void ShellCommands::importAudio()
             if (weak != nullptr)
                 weak->report ("Couldn't import", r);
         });
+    });
+}
+
+//==============================================================================
+void ShellCommands::exportMix()
+{
+    if (model.isExporting())
+        return;
+
+    const auto sessionRate = model.getTransportState().sampleRate;
+    auto* dialog = new juce::AlertWindow ("Export mix",
+                                          "Renders the whole session through the mixer. 16 and 24-bit files are dithered.",
+                                          juce::MessageBoxIconType::NoIcon);
+
+    dialog->addComboBox ("format", { "WAV", "AIFF", "FLAC" }, "Format");
+    dialog->addComboBox ("bits", { "24-bit", "16-bit (CD)", "32-bit float (WAV only)" }, "Bit depth");
+
+    juce::StringArray rates { "Session rate (" + rateLabel (sessionRate) + ")" };
+    for (auto r : sampleRates)
+        rates.add (rateLabel (r));
+    dialog->addComboBox ("rate", rates, "Sample rate");
+
+    const auto ceiling = formatDb (model.getLoudness().targetTruePeak);
+    dialog->addComboBox ("peaks", { "Leave as mixed", "Normalise peaks to " + ceiling + " dBTP" }, "Level");
+
+    for (auto* id : { "format", "bits", "rate", "peaks" })
+    {
+        auto* combo = dialog->getComboBoxComponent (id);
+        combo->setSelectedItemIndex (0, juce::dontSendNotification);
+        combo->setColour (juce::ComboBox::backgroundColourId, palette::control);
+        combo->setColour (juce::ComboBox::outlineColourId, palette::lineStrong);
+    }
+
+    dialog->addButton ("Choose File...", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    dialog->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    juce::WeakReference<ShellCommands> weak (this);
+    dialog->enterModalState (true, juce::ModalCallbackFunction::create ([weak, dialog] (int result)
+    {
+        if (weak == nullptr || result != 1)
+            return;
+
+        ExportOptions o;
+        const auto format = dialog->getComboBoxComponent ("format")->getSelectedItemIndex();
+        o.format = format == 1 ? ExportOptions::Format::aiff : (format == 2 ? ExportOptions::Format::flac : ExportOptions::Format::wav);
+
+        const auto bits = dialog->getComboBoxComponent ("bits")->getSelectedItemIndex();
+        o.bitDepth = bits == 1 ? 16 : (bits == 2 ? 32 : 24);
+
+        const auto rate = dialog->getComboBoxComponent ("rate")->getSelectedItemIndex();
+        o.sampleRate = rate <= 0 ? 0.0 : sampleRates[juce::jlimit (0, (int) std::size (sampleRates) - 1, rate - 1)];
+
+        o.normalisePeaks = dialog->getComboBoxComponent ("peaks")->getSelectedItemIndex() == 1;
+        weak->chooseExportFile (o);
+    }), true);
+}
+
+void ShellCommands::chooseExportFile (ExportOptions options)
+{
+    const auto extension = options.format == ExportOptions::Format::aiff ? ".aiff"
+                         : options.format == ExportOptions::Format::flac ? ".flac" : ".wav";
+    const auto folder = model.getDefaultExportFolder();
+    const auto name = juce::File::createLegalFileName (model.getSessionTitle());
+
+    chooser = std::make_unique<juce::FileChooser> ("Export the mix as", folder.getChildFile (name + extension), "*" + juce::String (extension));
+
+    juce::WeakReference<ShellCommands> weak (this);
+    chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::warnAboutOverwriting,
+                          [weak, options, extension] (const juce::FileChooser& fc) mutable
+    {
+        if (weak == nullptr || fc.getResult() == juce::File())
+            return;
+
+        options.file = fc.getResult().withFileExtension (extension);
+
+        weak->model.exportMix (options, [weak, file = options.file] (juce::Result r, juce::String summary)
+        {
+            if (weak == nullptr)
+                return;
+
+            weak->shell.refreshAll();
+            weak->refreshCommandStatus();
+
+            if (r.failed())
+            {
+                weak->report ("Couldn't export", r);
+                return;
+            }
+
+            weak->messageBox = juce::AlertWindow::showScopedAsync (
+                juce::MessageBoxOptions()
+                    .withIconType (juce::MessageBoxIconType::InfoIcon)
+                    .withTitle ("Export finished")
+                    .withMessage (summary)
+                    .withButton ("Show File", 1)
+                    .withButton ("OK", 0),
+                [file] (int result)
+                {
+                    if (result == 1)
+                        file.revealToUser();
+                });
+        });
+
+        weak->shell.refreshAll();
+        weak->manager.commandStatusChanged();
     });
 }
 

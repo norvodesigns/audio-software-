@@ -17,6 +17,7 @@ namespace CommandIDs
         saveSession,
         saveSessionAs,
         importAudio,
+        exportMix,
         audioSettings,
 
         undo = 0x2101,
@@ -80,6 +81,8 @@ private:
     void saveSession (std::function<void()> then = {});
     void saveSessionAs (std::function<void()> then = {});
     void importAudio();
+    void exportMix();
+    void chooseExportFile (ExportOptions);
     void transport (TransportCommand);
     void report (const juce::String& title, const juce::Result&);
 

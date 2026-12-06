@@ -111,6 +111,18 @@ struct LoudnessReading
     std::vector<float> shortTermHistory;   // oldest first, for the history graph
 };
 
+/** What to deliver from the Mix workspace. */
+struct ExportOptions
+{
+    enum class Format { wav, aiff, flac };
+
+    juce::File file;
+    Format format = Format::wav;
+    int bitDepth = 24;              // 16 and 24 are dithered from the mix; 32 is float (WAV only)
+    double sampleRate = 0.0;        // 0 = the session's rate
+    bool normalisePeaks = false;    // raise or lower so true peaks meet the target ceiling
+};
+
 struct HealthItem
 {
     juce::String label, value;
@@ -208,6 +220,16 @@ public:
     virtual void setStripSolo (int, bool) {}
     virtual void setStripName (int, const juce::String&) {}
     virtual LoudnessReading getLoudness() const { return {}; }
+    virtual void setLoudnessTarget (float /*lufs*/, float /*truePeakDb*/) {}
+
+    // Export
+    virtual juce::File getDefaultExportFolder() const { return juce::File::getSpecialLocation (juce::File::userMusicDirectory); }
+    virtual bool isExporting() const { return false; }
+    virtual float getExportProgress() const { return 0.0f; }   // 0..1 while exporting
+    virtual void exportMix (const ExportOptions&, std::function<void (juce::Result, juce::String summary)> done)
+    {
+        if (done) done (juce::Result::fail ("Export isn't available here."), {});
+    }
 };
 
 } // namespace fermata::ui

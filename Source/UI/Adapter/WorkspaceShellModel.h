@@ -113,6 +113,12 @@ public:
     void setStripSolo (int, bool) override;
     void setStripName (int, const juce::String&) override;
     LoudnessReading getLoudness() const override;
+    void setLoudnessTarget (float lufs, float truePeakDb) override;
+
+    juce::File getDefaultExportFolder() const override;
+    bool isExporting() const override;
+    float getExportProgress() const override;
+    void exportMix (const ExportOptions&, std::function<void (juce::Result, juce::String)> done) override;
 
     /** Shows an engine error to the user. Replaceable for tests. */
     std::function<void (const juce::String& title, const juce::String& message)> showError;
@@ -185,6 +191,8 @@ private:
     mutable std::vector<LaneSlot> lanes;
     mutable std::map<int, std::unique_ptr<TakeWaveform>> takeWaveforms;   // by take; never deleted, so views' pointers stay valid
     std::unique_ptr<LiveWaveform> liveWaveform;
+
+    std::shared_ptr<Job> exportJob;
 
     std::unique_ptr<EditOps::Gesture> gesture;
     EditOps* gestureOps = nullptr;
