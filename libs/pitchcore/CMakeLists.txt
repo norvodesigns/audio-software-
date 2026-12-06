@@ -25,6 +25,7 @@ add_library(pitchcore STATIC
     src/Segmenter.cpp
     src/Serialization.cpp
     src/Sinc.cpp
+    src/TargetModel.cpp
     src/Tuning.cpp
 )
 add_library(pitchcore::pitchcore ALIAS pitchcore)
