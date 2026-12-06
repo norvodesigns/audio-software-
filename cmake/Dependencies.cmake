@@ -22,7 +22,7 @@ if(NOT r8brain_POPULATED)
 endif()
 add_library(r8brain STATIC "${r8brain_SOURCE_DIR}/r8bbase.cpp")
 target_include_directories(r8brain SYSTEM PUBLIC "${r8brain_SOURCE_DIR}")
-target_compile_definitions(r8brain PUBLIC R8B_PFFFT=0)
+target_compile_definitions(r8brain PUBLIC R8B_PFFFT=0 $<$<PLATFORM_ID:Windows>:NOMINMAX>)
 
 if(FERMATA_BUILD_TESTS)
     FetchContent_Declare(Catch2

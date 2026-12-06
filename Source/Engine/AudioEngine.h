@@ -43,6 +43,10 @@ public:
     /** Attaches a session (or detaches with nullptr). Stops the transport. */
     void setSession (Session* session, EditOps* ops);
 
+    /** Applies pending session edits to the audio thread now instead of on the next message-loop
+        pass. play() and record() do this automatically. */
+    void syncWithSession() { handleUpdateNowIfNeeded(); }
+
     //==============================================================================
     enum class TransportState { stopped, playing, recording };
 

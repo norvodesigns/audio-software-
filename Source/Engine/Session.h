@@ -24,7 +24,7 @@ enum class MonitorMode
 {
     off  = 0, ///< never pass input through (use the interface's direct monitoring)
     autoMode = 1, ///< pass input through while the track is armed and stopped or recording
-    on   = 2  ///< always pass input through while armed
+    on   = 2  ///< always pass input through, armed or not
 };
 
 enum class MarkerKind

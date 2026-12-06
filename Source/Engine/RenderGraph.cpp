@@ -258,11 +258,12 @@ void Mixer::renderChunk (const RenderGraph& graph, SampleTime position, int numS
         if (options.playing && ! recordingOverThis)
             renderTrackClips (track, position, numSamples);
 
-        // Software input monitoring
-        if (track.armed && options.inputs != nullptr)
+        // Software input monitoring: "on" always listens; "auto" listens on armed tracks while
+        // stopped or recording (and plays the clips back otherwise).
+        if (options.inputs != nullptr)
         {
             const bool monitorNow = track.monitor == MonitorMode::on
-                                 || (track.monitor == MonitorMode::autoMode && (! options.playing || options.recording));
+                                 || (track.monitor == MonitorMode::autoMode && track.armed && (! options.playing || options.recording));
             if (monitorNow)
                 for (int ch = 0; ch < track.numChannels; ++ch)
                     if (const auto* in = options.inputs->get (track.input + ch))

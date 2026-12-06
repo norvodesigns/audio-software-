@@ -583,12 +583,22 @@ Uid EditOps::overlayOnComp (juce::ValueTree& track, const ClipData& takeClip, Sa
     const auto srcA = takeClip.offset + (a - takeClip.start);
     const auto srcB = srcA + (b - a);
 
-    auto compCovers = [&] (SampleTime t)
+    // How far existing comp material runs on each side of a point, so handles never fade into silence.
+    auto compRunsBefore = [&] (SampleTime t)
     {
+        SampleTime best = 0;
         for (auto c : clipsOnLane (track, compLane))
-            if (ClipData::fromTree (c).contains (t))
-                return true;
-        return false;
+            if (const auto cd = ClipData::fromTree (c); cd.start < t && cd.end() >= t)
+                best = juce::jmax (best, t - cd.start);
+        return best;
+    };
+    auto compRunsAfter = [&] (SampleTime t)
+    {
+        SampleTime best = 0;
+        for (auto c : clipsOnLane (track, compLane))
+            if (const auto cd = ClipData::fromTree (c); cd.start <= t && cd.end() > t)
+                best = juce::jmax (best, cd.end() - t);
+        return best;
     };
 
     ClipData d;
@@ -604,8 +614,8 @@ Uid EditOps::overlayOnComp (juce::ValueTree& track, const ClipData& takeClip, Sa
     if (withHandles && xfadeLength > 0)
     {
         const auto half = xfadeLength / 2;
-        const auto h1 = compCovers (d.start) ? juce::jmin (half, srcA, d.start) : 0;
-        const auto h2 = compCovers (d.start + d.length - 1) ? juce::jmin (half, srcLen - srcB) : 0;
+        const auto h1 = juce::jmin (half, srcA, d.start, compRunsBefore (d.start));
+        const auto h2 = juce::jmin (half, srcLen - srcB, compRunsAfter (d.start + d.length));
 
         d.start -= h1;
         d.offset -= h1;
@@ -647,14 +657,15 @@ juce::Array<Uid> EditOps::promoteTake (int take, SampleTime start, SampleTime en
 
     for (auto track : tracksOrAll (trackUids))
     {
+        // Collect first: overlaying adds and removes children of the track.
+        std::vector<ClipData> takeClips;
         for (auto c : track)
-        {
-            if (! c.hasType (ids::CLIP))
-                continue;
-            const auto takeClip = ClipData::fromTree (c);
-            if (takeClip.lane < 1 || takeClip.take != take)
-                continue;
+            if (c.hasType (ids::CLIP))
+                if (auto d = ClipData::fromTree (c); d.lane >= 1 && d.take == take)
+                    takeClips.push_back (d);
 
+        for (const auto& takeClip : takeClips)
+        {
             if (auto uid = overlayOnComp (track, takeClip, start, end, start, xfadeLength, curve, true); uid != 0)
             {
                 removeHiddenCompClips (track, ClipData::fromTree (session.findClip (uid)));

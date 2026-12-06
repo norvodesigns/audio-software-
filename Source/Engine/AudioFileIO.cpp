@@ -43,7 +43,7 @@ namespace
         /** Moves up to maxSamples into `dest`; returns the count. */
         int pop (juce::AudioBuffer<float>& dest, int maxSamples)
         {
-            const int n = static_cast<int> (std::min ({ (juce::int64) available(), (juce::int64) maxSamples, remainingToEmit() }));
+            const int n = static_cast<int> ((std::min) ({ (juce::int64) available(), (juce::int64) maxSamples, remainingToEmit() }));
             for (size_t ch = 0; ch < outputQueue.size(); ++ch)
             {
                 auto& q = outputQueue[ch];

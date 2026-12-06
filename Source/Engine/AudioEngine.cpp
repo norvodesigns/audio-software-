@@ -206,6 +206,8 @@ juce::Result AudioEngine::play()
     if (session == nullptr)
         return juce::Result::fail ("No session is open.");
 
+    syncWithSession();
+
     if (rateMismatch.load())
         return juce::Result::fail ("The audio device runs at " + juce::String (deviceSampleRate.load()) + " Hz but this session is "
                                    + juce::String (sessionSampleRate.load()) + " Hz. Change the sample rate in Audio Settings.");
@@ -273,6 +275,8 @@ juce::Result AudioEngine::record()
     auto* device = deviceManager.getCurrentAudioDevice();
     if (device == nullptr)
         return juce::Result::fail ("No audio device is open. Choose your interface in Audio Settings.");
+
+    syncWithSession();
 
     if (rateMismatch.load())
         return juce::Result::fail ("The audio device sample rate doesn't match the session. Change it in Audio Settings.");
