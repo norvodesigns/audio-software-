@@ -40,6 +40,10 @@ public:
     /** Fills `out` with `numBins` bins starting at `startSample`, each covering `samplesPerBin`. */
     virtual void getBins (int channel, juce::int64 startSample, int numBins, double samplesPerBin,
                           std::vector<Bin>& out) const = 0;
+
+    /** Changes whenever the data behind this source changes (e.g. peaks finished building in the
+        background), so views know to fetch their bins again. */
+    virtual juce::uint32 getVersion() const { return 0; }
 };
 
 //==============================================================================
@@ -123,6 +127,15 @@ public:
     virtual juce::String getDeviceDetail() const = 0;       // "96 kHz · 24-bit · 128 smp · 5.8 ms"
     virtual bool isDeviceHealthy() const = 0;
     virtual void showAudioSettings() {}
+
+    /** Changes whenever the set of inputs, take lanes or mixer strips changes (a track was added
+        or renamed, a take finished, another session was opened). Pages poll it and rebuild. */
+    virtual juce::uint32 getStructureVersion() const { return 0; }
+
+    /** Brackets a continuous gesture (dragging a fader or knob) so that all the changes made
+        during it become one undo step. */
+    virtual void beginGesture (const juce::String& /*name*/) {}
+    virtual void endGesture() {}
 
     // Inputs
     virtual int getNumInputs() const = 0;

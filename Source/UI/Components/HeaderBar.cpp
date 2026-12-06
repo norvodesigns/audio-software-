@@ -74,6 +74,9 @@ HeaderBar::~HeaderBar() = default;
 
 void HeaderBar::setSession (const juce::String& t, const juce::String& s)
 {
+    if (t == sessionTitle && s == sessionSubtitle)
+        return;
+
     sessionTitle = t;
     sessionSubtitle = s;
     repaint();
@@ -81,6 +84,12 @@ void HeaderBar::setSession (const juce::String& t, const juce::String& s)
 
 void HeaderBar::setDevice (const juce::String& name, const juce::String& detail, bool healthy)
 {
+    if (name == deviceName && detail == deviceDetail && healthy == deviceHealthy)
+        return;
+
+    deviceName = name;
+    deviceDetail = detail;
+    deviceHealthy = healthy;
     device->set (name, detail, healthy);
     resized();
 }

@@ -25,10 +25,12 @@ private:
 
     void timerCallback() override { refresh(); }
     void visibilityChanged() override;
+    void rebuildStrips();
 
     ShellModel& model;
     juce::OwnedArray<ChannelStrip> strips;
     std::unique_ptr<LoudnessPanel> loudness;
+    juce::uint32 structureVersion = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MixPage)
 };

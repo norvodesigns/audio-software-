@@ -80,6 +80,9 @@ void WaveformView::rebuild()
     if (source == nullptr || getWidth() <= 0 || getHeight() <= 0)
         return;
 
+    builtVersion = source->getVersion();
+    builtLength = source->getLengthInSamples();
+
     const auto end = rangeEnd > rangeStart ? rangeEnd : source->getLengthInSamples();
     const auto width = getWidth();
     const auto numBins = juce::jmax (0, juce::roundToInt (width * drawnFraction));
@@ -128,6 +131,9 @@ void WaveformView::paint (juce::Graphics& g)
         g.fillRect (juce::Rectangle<float> (x1, 0.0f, 1.0f, (float) getHeight()));
         g.fillRect (juce::Rectangle<float> (x2 - 1.0f, 0.0f, 1.0f, (float) getHeight()));
     }
+
+    if (source != nullptr && (source->getVersion() != builtVersion || source->getLengthInSamples() != builtLength))
+        dirty = true;
 
     if (dirty)
         rebuild();

@@ -36,6 +36,9 @@ private:
     std::unique_ptr<TakesPanel> takes;
     std::unique_ptr<TakeInspector> inspector;
     TransportBar transport;
+    juce::TextButton audioSettings { "Audio settings" };
+    juce::Rectangle<int> noInputsCard;
+    juce::uint32 structureVersion = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RecordPage)
 };

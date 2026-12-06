@@ -32,3 +32,20 @@ target_compile_features (fermata_ui PUBLIC cxx_std_20)
 target_link_libraries (fermata_ui
     PUBLIC  fermata_engine
     PRIVATE fermata_ui_fonts)
+
+if (TARGET fermata_warnings)
+    target_link_libraries (fermata_ui PRIVATE fermata_warnings)
+endif()
+
+# Tests for the Workspace adapter (Catch2, like the engine tests).
+if (FERMATA_BUILD_TESTS AND TARGET Catch2::Catch2WithMain)
+    add_executable (fermata_ui_tests "${CMAKE_CURRENT_LIST_DIR}/Tests/WorkspaceShellModelTests.cpp")
+    target_link_libraries (fermata_ui_tests PRIVATE fermata_ui Catch2::Catch2WithMain)
+
+    if (TARGET fermata_warnings)
+        target_link_libraries (fermata_ui_tests PRIVATE fermata_warnings)
+    endif()
+
+    include (Catch)
+    catch_discover_tests (fermata_ui_tests DISCOVERY_MODE PRE_TEST)
+endif()

@@ -12,7 +12,8 @@ namespace fermata::ui
     Keyboard: Space play/stop, R record, Home go to start, L loop,
     Ctrl/Cmd+1..5 switch workspace.
 */
-class MainShell : public juce::Component
+class MainShell : public juce::Component,
+                  private juce::Timer
 {
 public:
     explicit MainShell (ShellModel&);
@@ -29,6 +30,9 @@ public:
     void resized() override;
 
 private:
+    void timerCallback() override;   // keeps the header's session and device current
+    void updateHeader();
+
     juce::SharedResourcePointer<FermataLookAndFeel> lookAndFeel;
     ShellModel& model;
     HeaderBar header;

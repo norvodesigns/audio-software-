@@ -31,6 +31,8 @@ private:
     SegmentedControl workspaces { SegmentedControl::Style::pill };
     std::unique_ptr<DeviceChip> device;
     juce::String sessionTitle, sessionSubtitle;
+    juce::String deviceName, deviceDetail;
+    bool deviceHealthy = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HeaderBar)
 };

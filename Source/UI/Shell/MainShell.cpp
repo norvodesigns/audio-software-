@@ -26,14 +26,14 @@ MainShell::MainShell (ShellModel& m) : model (m)
     for (auto& p : pages)
         addChildComponent (*p);
 
-    header.setSession (model.getSessionTitle(), model.getSessionSubtitle());
-    header.setDevice (model.getDeviceName(), model.getDeviceDetail(), model.isDeviceHealthy());
+    updateHeader();
     header.onWorkspaceChanged = [this] (int i) { setWorkspace (i); };
     header.onDeviceClicked = [this] { model.showAudioSettings(); };
     addAndMakeVisible (header);
 
     setWorkspace (HeaderBar::record);
     setSize (1440, 900);
+    startTimerHz (4);
 }
 
 MainShell::~MainShell()
@@ -56,9 +56,21 @@ void MainShell::setWorkspace (int index)
         pages[(size_t) i]->setVisible (i == index);
 }
 
+void MainShell::updateHeader()
+{
+    header.setSession (model.getSessionTitle(), model.getSessionSubtitle());
+    header.setDevice (model.getDeviceName(), model.getDeviceDetail(), model.isDeviceHealthy());
+}
+
+void MainShell::timerCallback()
+{
+    if (isShowing())
+        updateHeader();
+}
+
 void MainShell::refreshAll()
 {
-    header.setDevice (model.getDeviceName(), model.getDeviceDetail(), model.isDeviceHealthy());
+    updateHeader();
 
     if (auto* rec = dynamic_cast<RecordPage*> (pages[HeaderBar::record].get()))
         rec->refresh();

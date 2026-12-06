@@ -105,6 +105,18 @@ public:
         g.setColour (palette::hairline);
         g.fillRect (r.removeFromTop (1));
 
+        if (lanes.isEmpty())
+        {
+            auto empty = r.withSizeKeepingCentre (juce::jmin (r.getWidth() - 40, 420), 64);
+            g.setColour (palette::text);
+            g.setFont (Typography::display (24.0f));
+            g.drawText ("No takes yet", empty.removeFromTop (30), juce::Justification::centred, false);
+            g.setColour (palette::textSubtle);
+            g.setFont (Typography::ui (13.0f));
+            g.drawFittedText ("Arm an input, check your level sits in the gold zone, then press record (R).",
+                              empty, juce::Justification::centred, 2, 1.0f);
+        }
+
         for (const auto& m : markers)
         {
             const auto x = (float) ruler.getX() + (float) m.position * (float) ruler.getWidth();
@@ -229,7 +241,7 @@ public:
         setVariant (retro, ButtonVariant::primary);
         retro.setTooltip ("Keeps the audio from before you pressed record");
         retro.onClick = [this] { model.saveRetroCapture(); };
-        addAndMakeVisible (retro);
+        addChildComponent (retro);
     }
 
     void refresh()
@@ -238,9 +250,15 @@ public:
         takeTitle = "Take " + juce::String (juce::jmax (1, t.currentTakeNumber));
         duration = model.getCurrentTakeDuration();
         health = model.getSessionHealth();
-        retroSeconds = model.getRetroCaptureSeconds();
-        retro.setButtonText ("Save last " + juce::String (retroSeconds) + " s as a take");
-        retro.setEnabled (retroSeconds > 0);
+        const auto newRetro = model.getRetroCaptureSeconds();
+
+        if (newRetro != retroSeconds)
+        {
+            retroSeconds = newRetro;
+            retro.setButtonText ("Save last " + juce::String (retroSeconds) + " s as a take");
+            retro.setVisible (retroSeconds > 0);
+            resized();
+        }
 
         if (! note.hasKeyboardFocus (true) && note.getText() != model.getTakeNote())
             note.setText (model.getTakeNote(), juce::dontSendNotification);
@@ -270,18 +288,21 @@ public:
         g.setFont (Typography::ui (12.0f));
         g.drawText ("Note for this take", noteLabelArea, juce::Justification::centredLeft, false);
 
-        // Retro capture card
-        paintCard (g, retroCard.toFloat(), palette::raised, palette::line, 12.0f);
-        auto rc = retroCard.reduced (14);
-        g.setColour (palette::text);
-        g.setFont (Typography::ui (13.0f, Weight::medium));
-        g.drawText ("Missed the downbeat?", rc.removeFromTop (18), juce::Justification::centredLeft, false);
-        rc.removeFromTop (8);
-        g.setColour (palette::textMuted);
-        g.setFont (Typography::ui (13.0f));
-        g.drawFittedText ("While inputs are armed, the last " + juce::String (juce::jmax (1, retroSeconds))
-                              + " seconds are always kept. Save them as a take, even if you never pressed record.",
-                          rc.removeFromTop (60), juce::Justification::topLeft, 4, 1.0f);
+        // Retro capture card (only when the engine keeps a rolling buffer)
+        if (! retroCard.isEmpty())
+        {
+            paintCard (g, retroCard.toFloat(), palette::raised, palette::line, 12.0f);
+            auto rc = retroCard.reduced (14);
+            g.setColour (palette::text);
+            g.setFont (Typography::ui (13.0f, Weight::medium));
+            g.drawText ("Missed the downbeat?", rc.removeFromTop (18), juce::Justification::centredLeft, false);
+            rc.removeFromTop (8);
+            g.setColour (palette::textMuted);
+            g.setFont (Typography::ui (13.0f));
+            g.drawFittedText ("While inputs are armed, the last " + juce::String (juce::jmax (1, retroSeconds))
+                                  + " seconds are always kept. Save them as a take, even if you never pressed record.",
+                              rc.removeFromTop (60), juce::Justification::topLeft, 4, 1.0f);
+        }
 
         // Session health
         auto h = healthArea;
@@ -321,9 +342,18 @@ public:
         }
 
         r.removeFromTop (18);
-        retroCard = r.removeFromTop (162);
-        retro.setBounds (retroCard.reduced (14).removeFromBottom (36));
-        r.removeFromTop (18);
+
+        if (retroSeconds > 0)
+        {
+            retroCard = r.removeFromTop (162);
+            retro.setBounds (retroCard.reduced (14).removeFromBottom (36));
+            r.removeFromTop (18);
+        }
+        else
+        {
+            retroCard = {};
+        }
+
         healthArea = r;
     }
 
@@ -334,7 +364,7 @@ private:
     juce::TextButton retro;
     juce::String takeTitle, duration;
     std::vector<HealthItem> health;
-    int retroSeconds = 0;
+    int retroSeconds = -1;
     juce::Rectangle<int> titleArea, noteLabelArea, retroCard, healthArea;
 };
 
@@ -350,6 +380,10 @@ RecordPage::RecordPage (ShellModel& m)
 
     transport.onCommand = [this] (TransportCommand c) { model.perform (c); refresh(); };
 
+    setVariant (audioSettings, ButtonVariant::primary);
+    audioSettings.onClick = [this] { model.showAudioSettings(); };
+    addChildComponent (audioSettings);
+
     rebuildInputs();
     refresh();
 }
@@ -358,6 +392,7 @@ RecordPage::~RecordPage() = default;
 
 void RecordPage::rebuildInputs()
 {
+    structureVersion = model.getStructureVersion();
     inputs.clear();
 
     for (int i = 0; i < model.getNumInputs(); ++i)
@@ -370,7 +405,9 @@ void RecordPage::rebuildInputs()
         addAndMakeVisible (card);
     }
 
+    audioSettings.setVisible (inputs.isEmpty());
     resized();
+    repaint();
 }
 
 void RecordPage::visibilityChanged()
@@ -383,6 +420,12 @@ void RecordPage::visibilityChanged()
 
 void RecordPage::refresh()
 {
+    if (model.getStructureVersion() != structureVersion || model.getNumInputs() != inputs.size())
+        rebuildInputs();
+
+    for (int i = 0; i < inputs.size(); ++i)
+        inputs[i]->setInfo (model.getInputInfo (i));
+
     transport.setState (model.getTransportState());
     takes->refresh();
     inspector->refresh();
@@ -391,6 +434,20 @@ void RecordPage::refresh()
 void RecordPage::paint (juce::Graphics& g)
 {
     g.fillAll (palette::ground);
+
+    if (inputs.isEmpty() && ! noInputsCard.isEmpty())
+    {
+        paintCard (g, noInputsCard.toFloat());
+        auto r = noInputsCard.reduced (20, 18);
+        r.removeFromRight (audioSettings.getWidth() + 20);
+        g.setColour (palette::text);
+        g.setFont (Typography::ui (14.0f, Weight::medium));
+        g.drawText ("No inputs to record from", r.removeFromTop (22), juce::Justification::centredLeft, true);
+        g.setColour (palette::textMuted);
+        g.setFont (Typography::ui (13.0f));
+        g.drawFittedText ("Connect your interface and choose it in Audio settings. Its inputs appear here with live meters.",
+                          r, juce::Justification::topLeft, 2, 1.0f);
+    }
 }
 
 void RecordPage::resized()
@@ -414,6 +471,13 @@ void RecordPage::resized()
                                   grid.getY() + (i / columns) * (InputCard::preferredHeight + gap),
                                   w, InputCard::preferredHeight);
 
+        r.removeFromTop (16);
+        noInputsCard = {};
+    }
+    else
+    {
+        noInputsCard = r.removeFromTop (88);
+        audioSettings.setBounds (noInputsCard.reduced (20, 0).removeFromRight (150).withSizeKeepingCentre (150, 36));
         r.removeFromTop (16);
     }
 

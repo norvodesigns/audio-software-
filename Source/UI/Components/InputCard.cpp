@@ -26,6 +26,10 @@ InputCard::InputCard()
 
 void InputCard::setInfo (const InputInfo& i)
 {
+    if (i.name == info.name && i.port == info.port && i.armed == info.armed && i.monitoring == info.monitoring
+         && arm.getToggleState() == i.armed && monitor.getToggleState() == i.monitoring)
+        return;
+
     info = i;
     arm.setToggleState (i.armed, juce::dontSendNotification);
     monitor.setToggleState (i.monitoring, juce::dontSendNotification);

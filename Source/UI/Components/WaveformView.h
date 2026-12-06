@@ -50,6 +50,8 @@ private:
 
     juce::Path peakPath, rmsPath;
     bool dirty = true;
+    juce::uint32 builtVersion = 0;
+    juce::int64 builtLength = -1;
     std::vector<WaveformSource::Bin> bins;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WaveformView)

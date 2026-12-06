@@ -22,6 +22,7 @@ public:
         send.setValueFormatter ([] (double v) { return formatDb ((float) v) + " dB"; });
         send.getSlider().setValue (info.sendDb, juce::dontSendNotification);
         send.getSlider().onValueChange = [this] { model.setStripSend (strip, (float) send.getSlider().getValue()); };
+        bracketGestures (send.getSlider(), "Send level");
 
         pan.setValueFormatter ([] (double v)
         {
@@ -30,10 +31,12 @@ public:
         });
         pan.getSlider().setValue (info.pan, juce::dontSendNotification);
         pan.getSlider().onValueChange = [this] { model.setStripPan (strip, (float) pan.getSlider().getValue()); };
+        bracketGestures (pan.getSlider(), "Pan");
 
         fader.setValue (info.gainDb, juce::dontSendNotification);
         fader.setTitle (info.name + " fader");
         fader.onValueChange = [this] { model.setStripGain (strip, (float) fader.getValue()); repaint (gainArea); };
+        bracketGestures (fader, info.isMaster ? "Master level" : "Track level");
 
         meters.setSources ([this] { return model.getStripMeter (strip, 0); },
                            [this] { return model.getStripMeter (strip, 1); });
@@ -55,6 +58,29 @@ public:
         addAndMakeVisible (fader);
         addAndMakeVisible (meters);
         setTitle (info.name);
+    }
+
+    /** Pulls values that can change elsewhere (undo, keyboard, another view). A control the
+        user is holding keeps its own value. */
+    void update()
+    {
+        info = model.getStripInfo (strip);
+
+        auto sync = [] (juce::Slider& s, double v)
+        {
+            if (! s.isMouseButtonDown() && ! juce::approximatelyEqual (s.getValue(), v))
+                s.setValue (v, juce::dontSendNotification);
+        };
+
+        const auto oldGain = fader.getValue();
+        sync (fader, info.gainDb);
+        sync (pan.getSlider(), info.pan);
+        sync (send.getSlider(), info.sendDb);
+        mute.setToggleState (info.muted, juce::dontSendNotification);
+        solo.setToggleState (info.soloed, juce::dontSendNotification);
+
+        if (! juce::approximatelyEqual (oldGain, fader.getValue()))
+            repaint (gainArea);
     }
 
     void paint (juce::Graphics& g) override
@@ -137,6 +163,12 @@ public:
     }
 
 private:
+    void bracketGestures (juce::Slider& s, const juce::String& name)
+    {
+        s.onDragStart = [this, name] { model.beginGesture (name); };
+        s.onDragEnd   = [this] { model.endGesture(); };
+    }
+
     ShellModel& model;
     int strip;
     StripInfo info;
@@ -318,11 +350,21 @@ private:
 //==============================================================================
 MixPage::MixPage (ShellModel& m) : model (m), loudness (std::make_unique<LoudnessPanel> (m))
 {
+    addAndMakeVisible (*loudness);
+    rebuildStrips();
+    refresh();
+}
+
+void MixPage::rebuildStrips()
+{
+    structureVersion = model.getStructureVersion();
+    strips.clear();
+
     for (int i = 0; i < model.getNumStrips(); ++i)
         addAndMakeVisible (strips.add (new ChannelStrip (model, i)));
 
-    addAndMakeVisible (*loudness);
-    refresh();
+    resized();
+    repaint();
 }
 
 MixPage::~MixPage() = default;
@@ -337,6 +379,15 @@ void MixPage::visibilityChanged()
 
 void MixPage::refresh()
 {
+    const auto anyHeld = std::any_of (strips.begin(), strips.end(),
+                                      [] (auto* s) { return s->isMouseButtonDown (true); });
+
+    if (! anyHeld && (model.getStructureVersion() != structureVersion || model.getNumStrips() != strips.size()))
+        rebuildStrips();
+
+    for (auto* s : strips)
+        s->update();
+
     loudness->refresh();
 }
 

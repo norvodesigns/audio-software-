@@ -1,0 +1,170 @@
+#pragma once
+
+#include <map>
+#include <optional>
+
+#include "Engine/Workspace.h"
+#include "../Model/UiModel.h"
+
+namespace fermata::ui
+{
+
+/**
+    Presents a fermata::Workspace to the UI as a ShellModel.
+
+    The engine stays the source of truth: every getter reads the live Session, AudioEngine and
+    WaveformCache, and every change goes through EditOps so it lands in the undo history.
+    The adapter only caches what is expensive to rebuild (the take lanes) and invalidates
+    that cache from the Session's ValueTree, the engine's transport broadcasts and the
+    Workspace's "session replaced" broadcast.
+
+    How the Record workspace maps onto the session:
+      - Inputs: one card per track. Hardware inputs that no track uses are offered too while
+        there are fewer than two cards, so a new session on a 2-input Scarlett shows both inputs.
+        Arming (or monitoring) such an input creates a mono track for it.
+      - Take lanes: one lane per record pass, newest first, drawn from the first track that
+        has that take, on a shared timeline. A take being recorded is drawn live.
+      - Take notes and verdicts live in the session's UI state (saved, not undoable).
+
+    Message thread only.
+*/
+class WorkspaceShellModel : public ShellModel,
+                            private juce::ChangeListener,
+                            private juce::ValueTree::Listener
+{
+public:
+    explicit WorkspaceShellModel (Workspace&);
+    ~WorkspaceShellModel() override;
+
+    // Header
+    juce::String getSessionTitle() const override;
+    juce::String getSessionSubtitle() const override;
+    juce::String getDeviceName() const override;
+    juce::String getDeviceDetail() const override;
+    bool isDeviceHealthy() const override;
+    void showAudioSettings() override;
+
+    juce::uint32 getStructureVersion() const override { return structureVersion; }
+    void beginGesture (const juce::String& name) override;
+    void endGesture() override;
+
+    // Inputs
+    int getNumInputs() const override;
+    InputInfo getInputInfo (int) const override;
+    MeterReading getInputMeter (int) const override;
+    void setInputArmed (int, bool) override;
+    void setInputMonitoring (int, bool) override;
+
+    // Transport
+    TransportState getTransportState() const override;
+    void perform (TransportCommand) override;
+
+    // Takes
+    int getNumTakeLanes() const override;
+    TakeLaneInfo getTakeLaneInfo (int) const override;
+    const WaveformSource* getTakeWaveform (int) const override;
+    double getPlayheadFraction() const override;
+    double getTimelineLengthSeconds() const override;
+    std::vector<Marker> getMarkers() const override;
+    juce::String getTakeNote() const override;
+    void setTakeNote (const juce::String&) override;
+    TakeVerdict getTakeVerdict() const override;
+    void setTakeVerdict (TakeVerdict) override;
+    juce::String getCurrentTakeDuration() const override;
+    int getRetroCaptureSeconds() const override { return 0; }   // the engine has no rolling buffer yet
+
+    std::vector<HealthItem> getSessionHealth() const override;
+
+    // Mixer: one strip per track, then the master
+    int getNumStrips() const override;
+    StripInfo getStripInfo (int) const override;
+    MeterReading getStripMeter (int strip, int channel) const override;
+    void setStripGain (int, float) override;
+    void setStripPan (int, float) override;
+    void setStripMute (int, bool) override;
+    void setStripSolo (int, bool) override;
+    LoudnessReading getLoudness() const override;
+
+    /** Shows an engine error to the user. Replaceable for tests. */
+    std::function<void (const juce::String& title, const juce::String& message)> showError;
+
+    //==============================================================================
+    /** One input card: a track, or a hardware input no track uses yet. */
+    struct InputSlot
+    {
+        Uid track = 0;            // 0 for an unassigned hardware input
+        int hardwareInput = 0;    // first hardware channel
+        int numChannels = 1;
+    };
+
+    /** One take lane, newest first. */
+    struct LaneSlot
+    {
+        int take = 0;
+        bool live = false;
+        Uid track = 0;
+        std::vector<ClipData> clips;   // that take's clips on the track's take lanes
+    };
+
+    /** Exposed for tests. */
+    std::vector<InputSlot> getInputSlots() const;
+    const std::vector<LaneSlot>& getLaneSlots() const;
+    juce::int64 getTimelineLengthSamples() const;
+
+    static constexpr int maxTakeLanes = 5;
+    static constexpr int minimumInputCards = 2;
+
+private:
+    class TakeWaveform;
+    class LiveWaveform;
+
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;
+    void valueTreePropertyChanged (juce::ValueTree&, const juce::Identifier&) override;
+    void valueTreeChildAdded (juce::ValueTree&, juce::ValueTree&) override;
+    void valueTreeChildRemoved (juce::ValueTree&, juce::ValueTree&, int) override;
+    void valueTreeChildOrderChanged (juce::ValueTree&, int, int) override;
+    void valueTreeRedirected (juce::ValueTree&) override;
+
+    void attachToSession();
+    void structureChanged();
+    bool isUiState (const juce::ValueTree&) const;
+
+    Session& session() const noexcept     { return workspace.getSession(); }
+    EditOps& ops() const noexcept         { return workspace.getEditOps(); }
+    AudioEngine& engine() const noexcept  { return workspace.getEngine(); }
+    double sampleRate() const;
+
+    std::vector<TrackData> tracks() const { return session().getTracks(); }
+    std::optional<TrackData> trackForStrip (int strip) const;
+    Uid trackForInput (int input, bool createIfNeeded);
+    juce::String portName (int hardwareInput, int numChannels) const;
+
+    int currentTake() const;
+    juce::ValueTree takeNotesNode (int take, bool create) const;
+    juce::String takeDurationText (int take) const;
+    void report (const juce::String& title, const juce::Result&);
+
+    void ensureLanes() const;
+
+    Workspace& workspace;
+    juce::ValueTree attachedState;
+    juce::uint32 structureVersion = 1;
+    juce::uint32 waveformVersion = 1;
+
+    mutable bool lanesDirty = true;
+    mutable std::vector<LaneSlot> lanes;
+    mutable std::map<int, std::unique_ptr<TakeWaveform>> takeWaveforms;   // by take; never deleted, so views' pointers stay valid
+    std::unique_ptr<LiveWaveform> liveWaveform;
+
+    std::unique_ptr<EditOps::Gesture> gesture;
+    EditOps* gestureOps = nullptr;
+
+    mutable std::vector<float> loudnessHistory;
+    mutable double lastHistorySample = 0.0;
+
+    juce::Component::SafePointer<juce::DialogWindow> audioSettingsWindow;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WorkspaceShellModel)
+};
+
+} // namespace fermata::ui
