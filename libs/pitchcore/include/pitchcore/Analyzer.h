@@ -19,6 +19,9 @@ struct AnalysisSettings {
     /// Frames quieter than this relative to the loud (95th percentile) level of the source are
     /// treated as silence; protects against tracking hum or noise floor between phrases.
     double silenceBelowLoudDb = 55.0;
+    /// Refine each frame's pitch from its upper partials. Reduces the pull of the previous note's
+    /// reverb tail on the measured pitch in live acoustics.
+    bool harmonicRefinement = true;
     double absoluteSilenceDb = -75.0;
 
     // --- Note segmentation ---

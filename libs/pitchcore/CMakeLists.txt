@@ -17,6 +17,7 @@ add_library(pitchcore STATIC
     src/Analyzer.cpp
     src/Correction.cpp
     src/Fft.cpp
+    src/HarmonicRefiner.cpp
     src/Intonation.cpp
     src/Json.cpp
     src/PitchTracker.cpp

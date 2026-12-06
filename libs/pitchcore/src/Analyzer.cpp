@@ -4,6 +4,7 @@
 #include <cmath>
 #include <vector>
 
+#include "HarmonicRefiner.h"
 #include "PitchTracker.h"
 #include "Segmenter.h"
 
@@ -114,13 +115,21 @@ Analysis analyze(const float* const* channels, int numChannels, SampleIndex numS
     }
 
     detail::PitchHmm hmm(settings.minFrequencyHz, settings.maxFrequencyHz, A.hopSize / sampleRate);
-    const auto f0 = hmm.decode(cands, progress, 0.7, 0.25);
+    auto f0 = hmm.decode(cands, progress, 0.7, 0.25);
     for (int t = 0; t < T; ++t) {
         auto& fr = A.frames[static_cast<size_t>(t)];
         fr.f0Hz = f0[static_cast<size_t>(t)];
         if (fr.f0Hz > 0.0f) {
             for (const auto& c : cands[static_cast<size_t>(t)])
                 if (c.f0Hz == fr.f0Hz) fr.aperiodicity = c.aperiodicity;
+        }
+    }
+    if (settings.harmonicRefinement) {
+        detail::HarmonicRefiner refiner(sampleRate);
+        for (int t = 0; t < T; ++t) {
+            float& f = f0[static_cast<size_t>(t)];
+            if (f > 0.0f)
+                f = static_cast<float>(refiner.refine(mono.data(), numSamples, static_cast<SampleIndex>(t) * A.hopSize, f));
         }
     }
     // Each estimate describes the signal around centre + timeOffset(period); resample the pitch
