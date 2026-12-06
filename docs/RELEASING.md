@@ -1,7 +1,11 @@
 # Releasing Fermata
 
-Every push builds the apps in CI (Actions → "Build and test" → artifacts). Pushing a tag such as
-`v0.2` also publishes a GitHub release with `Fermata-<version>-macOS.dmg` and the Windows zip.
+Every push builds the apps in CI (Actions → "Build and test" → artifacts).
+
+To publish a version: on GitHub, open Releases → **Draft a new release**, create a new tag such as
+`v0.2` on `main`, and publish. CI builds that tag and attaches `Fermata-<version>-macOS.dmg` and
+the Windows zip to the release (about 30 minutes). Pushing a `v*` tag from git does the same and
+creates the release itself.
 
 ## Mac signing and notarization (one-time setup)
 
