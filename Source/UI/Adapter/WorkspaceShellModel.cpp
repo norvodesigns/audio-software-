@@ -331,6 +331,8 @@ bool WorkspaceShellModel::isUiState (const juce::ValueTree& tree) const
 
 void WorkspaceShellModel::valueTreePropertyChanged (juce::ValueTree& tree, const juce::Identifier& property)
 {
+    changedSinceCheck = true;
+
     if (isUiState (tree))
         return;
 
@@ -351,24 +353,32 @@ void WorkspaceShellModel::valueTreePropertyChanged (juce::ValueTree& tree, const
 
 void WorkspaceShellModel::valueTreeChildAdded (juce::ValueTree& parent, juce::ValueTree& child)
 {
+    changedSinceCheck = true;
+
     if (! isUiState (parent) && ! child.hasType (ids::UI_STATE))
         structureChanged();
 }
 
 void WorkspaceShellModel::valueTreeChildRemoved (juce::ValueTree& parent, juce::ValueTree& child, int)
 {
+    changedSinceCheck = true;
+
     if (! isUiState (parent) && ! child.hasType (ids::UI_STATE))
         structureChanged();
 }
 
 void WorkspaceShellModel::valueTreeChildOrderChanged (juce::ValueTree& parent, int, int)
 {
+    changedSinceCheck = true;
+
     if (! isUiState (parent))
         structureChanged();
 }
 
 void WorkspaceShellModel::valueTreeRedirected (juce::ValueTree&)
 {
+    changedSinceCheck = true;
+
     structureChanged();
 }
 
@@ -395,11 +405,13 @@ juce::String WorkspaceShellModel::getSessionTitle() const
 juce::String WorkspaceShellModel::getSessionSubtitle() const
 {
     const auto takes = session().getLastTakeNumber();
+    auto text = takes == 0 ? juce::String ("No takes yet")
+                           : (takes == 1 ? juce::String ("1 take") : juce::String (takes) + " takes");
 
-    if (takes == 0)
-        return "No takes yet";
+    if (workspace.sessionHasFile() && hasUnsavedChanges())
+        text << dot << "Edited";
 
-    return takes == 1 ? juce::String ("1 take") : juce::String (takes) + " takes";
+    return text;
 }
 
 juce::String WorkspaceShellModel::getDeviceName() const
@@ -454,6 +466,79 @@ void WorkspaceShellModel::showAudioSettings()
     options.useNativeTitleBar = true;
     options.resizable = false;
     audioSettingsWindow = options.launchAsync();
+}
+
+//==============================================================================
+bool WorkspaceShellModel::hasUnsavedChanges() const
+{
+    // Session::hasUnsavedChanges hashes the whole session, so it only runs when something
+    // changed, and at most once a second while edits keep coming (they count as unsaved
+    // meanwhile; an undo back to the saved state is caught by the next check).
+    const auto now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+
+    if (unsavedCheckedAt >= 0.0 && ! changedSinceCheck)
+        return unsavedCache;
+
+    if (unsavedCheckedAt >= 0.0 && now - unsavedCheckedAt < 1.0)
+        return true;
+
+    unsavedCheckedAt = now;
+    changedSinceCheck = false;
+    unsavedCache = session().hasUnsavedChanges();
+    return unsavedCache;
+}
+
+double WorkspaceShellModel::getPreferredSampleRate() const
+{
+    const auto status = engine().getDeviceStatus();
+    return status.open && status.sampleRate > 0 ? status.sampleRate : sampleRate();
+}
+
+juce::Result WorkspaceShellModel::newSession (const juce::String& name, double rate)
+{
+    auto r = workspace.newSession (getProjectsFolder(), name, rate);
+    unsavedCheckedAt = -1.0;
+    return r;
+}
+
+juce::Result WorkspaceShellModel::openSession (const juce::File& file)
+{
+    auto r = workspace.openSession (file);
+    unsavedCheckedAt = -1.0;
+    return r;
+}
+
+juce::Result WorkspaceShellModel::saveSession()
+{
+    auto r = workspace.saveSession();
+    unsavedCheckedAt = -1.0;
+    return r;
+}
+
+juce::Result WorkspaceShellModel::saveSessionAs (const juce::File& file)
+{
+    auto r = workspace.saveSessionAs (file);
+    unsavedCheckedAt = -1.0;
+    return r;
+}
+
+void WorkspaceShellModel::importAudio (const juce::Array<juce::File>& files, std::function<void (juce::Result)> done)
+{
+    workspace.importFiles (files, 0, engine().getPosition(), std::move (done));
+}
+
+void WorkspaceShellModel::undo()
+{
+    endGesture();
+    ops().undo();
+    unsavedCheckedAt = -1.0;
+}
+
+void WorkspaceShellModel::redo()
+{
+    endGesture();
+    ops().redo();
+    unsavedCheckedAt = -1.0;
 }
 
 //==============================================================================
@@ -584,6 +669,19 @@ void WorkspaceShellModel::setInputMonitoring (int input, bool on)
 
     if (const auto track = trackForInput (input, on))
         ops().setTrackMonitor (track, on ? MonitorMode::on : MonitorMode::off);
+}
+
+void WorkspaceShellModel::setInputName (int input, const juce::String& name)
+{
+    const auto trimmed = name.trim();
+
+    if (trimmed.isEmpty())
+        return;
+
+    EditOps::Gesture g (ops(), "Rename Track");
+
+    if (const auto track = trackForInput (input, true))
+        ops().setTrackName (track, trimmed);
 }
 
 //==============================================================================
@@ -752,6 +850,12 @@ double WorkspaceShellModel::getTimelineLengthSeconds() const
 double WorkspaceShellModel::getPlayheadFraction() const
 {
     return (double) engine().getPosition() / (double) getTimelineLengthSamples();
+}
+
+void WorkspaceShellModel::setPlayheadFraction (double fraction)
+{
+    if (! engine().isRecording())
+        engine().setPosition ((SampleTime) std::llround (juce::jlimit (0.0, 1.0, fraction) * (double) getTimelineLengthSamples()));
 }
 
 std::vector<Marker> WorkspaceShellModel::getMarkers() const
@@ -1089,6 +1193,14 @@ void WorkspaceShellModel::setStripSolo (int strip, bool solo)
 {
     if (const auto t = trackForStrip (strip))
         ops().setTrackSolo (t->uid, solo);
+}
+
+void WorkspaceShellModel::setStripName (int strip, const juce::String& name)
+{
+    const auto trimmed = name.trim();
+
+    if (const auto t = trackForStrip (strip); t && trimmed.isNotEmpty())
+        ops().setTrackName (t->uid, trimmed);
 }
 
 LoudnessReading WorkspaceShellModel::getLoudness() const

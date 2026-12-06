@@ -1,0 +1,97 @@
+#pragma once
+
+#include "../Model/UiModel.h"
+#include "../Theme/FermataTheme.h"
+
+namespace fermata::ui
+{
+
+class MainShell;
+
+namespace CommandIDs
+{
+    enum : juce::CommandID
+    {
+        newSession = 0x2001,
+        openSession,
+        saveSession,
+        saveSessionAs,
+        importAudio,
+        audioSettings,
+
+        undo = 0x2101,
+        redo,
+
+        playStop = 0x2201,
+        record,
+        goToStart,
+        toggleLoop,
+
+        showRecord = 0x2301,
+        showComp,
+        showEdit,
+        showPitch,
+        showMix
+    };
+}
+
+/**
+    The app's commands: one list that drives the menu bar (native on macOS), the menu under the
+    session name in the header (Windows and Linux, and as a shortcut on macOS) and the keyboard.
+
+    File commands ask before discarding unsaved changes, and report failures in plain language.
+*/
+class ShellCommands : public juce::ApplicationCommandTarget,
+                      public juce::MenuBarModel
+{
+public:
+    ShellCommands (MainShell&, ShellModel&);
+    ~ShellCommands() override;
+
+    juce::ApplicationCommandManager& getManager() noexcept { return manager; }
+
+    /** Shows the File, Edit, Transport and View menus as one popup below `targetArea` (screen coordinates). */
+    void showMenu (juce::Rectangle<int> targetArea);
+
+    /** Call when undo history or transport state may have changed, so menus show current names. */
+    void refreshCommandStatus();
+
+    // ApplicationCommandTarget
+    juce::ApplicationCommandTarget* getNextCommandTarget() override { return nullptr; }
+    void getAllCommands (juce::Array<juce::CommandID>&) override;
+    void getCommandInfo (juce::CommandID, juce::ApplicationCommandInfo&) override;
+    bool perform (const InvocationInfo&) override;
+
+    // MenuBarModel
+    juce::StringArray getMenuBarNames() override;
+    juce::PopupMenu getMenuForIndex (int, const juce::String&) override;
+    void menuItemSelected (int, int) override {}
+
+private:
+    juce::PopupMenu fileMenu();
+    juce::PopupMenu editMenu();
+    juce::PopupMenu transportMenu();
+    juce::PopupMenu viewMenu();
+
+    void runAfterSavingChanges (std::function<void()> action);
+    void newSession();
+    void openSession();
+    void saveSession (std::function<void()> then = {});
+    void saveSessionAs (std::function<void()> then = {});
+    void importAudio();
+    void transport (TransportCommand);
+    void report (const juce::String& title, const juce::Result&);
+
+    MainShell& shell;
+    ShellModel& model;
+    juce::ApplicationCommandManager manager;
+    std::unique_ptr<juce::FileChooser> chooser;
+    juce::ScopedMessageBox messageBox;
+    juce::String lastUndo, lastRedo;
+    bool lastLooping = false;
+
+    JUCE_DECLARE_WEAK_REFERENCEABLE (ShellCommands)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ShellCommands)
+};
+
+} // namespace fermata::ui

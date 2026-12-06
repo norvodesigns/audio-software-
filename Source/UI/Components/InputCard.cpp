@@ -131,12 +131,27 @@ void InputCard::paint (juce::Graphics& g)
     g.drawText (advice.text, adv, juce::Justification::centredLeft, true);
 }
 
+void InputCard::mouseMove (const juce::MouseEvent& e)
+{
+    setMouseCursor (nameArea.contains (e.getPosition()) ? juce::MouseCursor::IBeamCursor : juce::MouseCursor::NormalCursor);
+}
+
+void InputCard::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (! nameArea.contains (e.getPosition()) || onRenamed == nullptr)
+        return;
+
+    rename.onCommit = [this] (const juce::String& name) { if (onRenamed) onRenamed (name); };
+    rename.begin (*this, nameArea, info.name, Typography::ui (13.0f, Weight::medium));
+}
+
 void InputCard::resized()
 {
     auto r = getLocalBounds().reduced (18, 16);
     auto top = r.removeFromTop (30);
     arm.setBounds (top.removeFromLeft (30));
     peakArea = top.removeFromRight (juce::jmin (220, top.getWidth() / 2)).withTrimmedBottom (4);
+    nameArea = top.withTrimmedLeft (12).removeFromTop (16);
 
     r.removeFromTop (12);
     meter.setBounds (r.removeFromTop (16));

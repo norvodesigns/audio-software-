@@ -50,12 +50,31 @@ public:
     void beginGesture (const juce::String& name) override;
     void endGesture() override;
 
+    // Project
+    bool sessionHasFile() const override { return workspace.sessionHasFile(); }
+    bool hasUnsavedChanges() const override;
+    juce::File getProjectsFolder() const override { return Workspace::getDefaultProjectsFolder(); }
+    double getPreferredSampleRate() const override;
+    juce::Result newSession (const juce::String& name, double sampleRate) override;
+    juce::Result openSession (const juce::File&) override;
+    juce::Result saveSession() override;
+    juce::Result saveSessionAs (const juce::File&) override;
+    void importAudio (const juce::Array<juce::File>&, std::function<void (juce::Result)> done) override;
+
+    bool canUndo() const override                      { return ops().canUndo(); }
+    bool canRedo() const override                      { return ops().canRedo(); }
+    juce::String getUndoDescription() const override   { return ops().getUndoDescription(); }
+    juce::String getRedoDescription() const override   { return ops().getRedoDescription(); }
+    void undo() override;
+    void redo() override;
+
     // Inputs
     int getNumInputs() const override;
     InputInfo getInputInfo (int) const override;
     MeterReading getInputMeter (int) const override;
     void setInputArmed (int, bool) override;
     void setInputMonitoring (int, bool) override;
+    void setInputName (int, const juce::String&) override;
 
     // Transport
     TransportState getTransportState() const override;
@@ -66,6 +85,7 @@ public:
     TakeLaneInfo getTakeLaneInfo (int) const override;
     const WaveformSource* getTakeWaveform (int) const override;
     double getPlayheadFraction() const override;
+    void setPlayheadFraction (double) override;
     double getTimelineLengthSeconds() const override;
     std::vector<Marker> getMarkers() const override;
     juce::String getTakeNote() const override;
@@ -85,6 +105,7 @@ public:
     void setStripPan (int, float) override;
     void setStripMute (int, bool) override;
     void setStripSolo (int, bool) override;
+    void setStripName (int, const juce::String&) override;
     LoudnessReading getLoudness() const override;
 
     /** Shows an engine error to the user. Replaceable for tests. */
@@ -160,6 +181,9 @@ private:
 
     std::unique_ptr<EditOps::Gesture> gesture;
     EditOps* gestureOps = nullptr;
+
+    mutable bool unsavedCache = false, changedSinceCheck = true;
+    mutable double unsavedCheckedAt = -1.0;
 
     mutable std::vector<float> loudnessHistory;
     mutable double lastHistorySample = 0.0;

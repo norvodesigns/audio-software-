@@ -64,7 +64,11 @@ public:
         user is holding keeps its own value. */
     void update()
     {
+        const auto oldName = info.name;
         info = model.getStripInfo (strip);
+
+        if (info.name != oldName)
+            repaint();
 
         auto sync = [] (juce::Slider& s, double v)
         {
@@ -117,9 +121,25 @@ public:
         g.drawText (formatDb ((float) fader.getValue()) + " dB", gainArea, juce::Justification::centred, false);
     }
 
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        setMouseCursor (! info.isMaster && nameArea.contains (e.getPosition()) ? juce::MouseCursor::IBeamCursor
+                                                                               : juce::MouseCursor::NormalCursor);
+    }
+
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        if (info.isMaster || ! nameArea.contains (e.getPosition()))
+            return;
+
+        rename.onCommit = [this] (const juce::String& name) { model.setStripName (strip, name); update(); repaint(); };
+        rename.begin (*this, nameArea, info.name, Typography::display (22.0f));
+    }
+
     void resized() override
     {
         auto r = getLocalBounds().reduced (14, 16);
+        nameArea = r.withHeight (26);
         r.removeFromTop (26 + 16 + 14);
 
         for (auto* b : inserts)
@@ -177,7 +197,8 @@ private:
     Fader fader;
     StereoMeter meters;
     juce::TextButton mute { "Mute" }, solo { "Solo" };
-    juce::Rectangle<int> scaleArea, gainArea;
+    juce::Rectangle<int> scaleArea, gainArea, nameArea;
+    InlineRename rename;
 };
 
 //==============================================================================

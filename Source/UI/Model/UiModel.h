@@ -137,12 +137,32 @@ public:
     virtual void beginGesture (const juce::String& /*name*/) {}
     virtual void endGesture() {}
 
+    // Project (File menu). Results carry a message the UI can show as it is.
+    virtual bool sessionHasFile() const { return false; }
+    virtual bool hasUnsavedChanges() const { return false; }
+    virtual juce::File getProjectsFolder() const { return {}; }
+    virtual double getPreferredSampleRate() const { return 96000.0; }   // for new sessions
+    virtual juce::Result newSession (const juce::String& /*name*/, double /*sampleRate*/) { return juce::Result::ok(); }
+    virtual juce::Result openSession (const juce::File&) { return juce::Result::ok(); }
+    virtual juce::Result saveSession() { return juce::Result::ok(); }
+    virtual juce::Result saveSessionAs (const juce::File&) { return juce::Result::ok(); }
+    virtual void importAudio (const juce::Array<juce::File>&, std::function<void (juce::Result)> /*done*/) {}
+
+    // Undo history
+    virtual bool canUndo() const { return false; }
+    virtual bool canRedo() const { return false; }
+    virtual juce::String getUndoDescription() const { return {}; }
+    virtual juce::String getRedoDescription() const { return {}; }
+    virtual void undo() {}
+    virtual void redo() {}
+
     // Inputs
     virtual int getNumInputs() const = 0;
     virtual InputInfo getInputInfo (int input) const = 0;
     virtual MeterReading getInputMeter (int input) const = 0;
     virtual void setInputArmed (int, bool) {}
     virtual void setInputMonitoring (int, bool) {}
+    virtual void setInputName (int, const juce::String&) {}   // renames the input's track
 
     // Transport
     virtual TransportState getTransportState() const = 0;
@@ -153,6 +173,7 @@ public:
     virtual TakeLaneInfo getTakeLaneInfo (int lane) const = 0;
     virtual const WaveformSource* getTakeWaveform (int lane) const = 0;
     virtual double getPlayheadFraction() const = 0;
+    virtual void setPlayheadFraction (double) {}   // click to seek on the takes timeline
     virtual double getTimelineLengthSeconds() const = 0;   // what the takes lanes span
     virtual std::vector<Marker> getMarkers() const = 0;
     virtual juce::String getTakeNote() const = 0;
@@ -175,6 +196,7 @@ public:
     virtual void setStripPan (int, float) {}
     virtual void setStripMute (int, bool) {}
     virtual void setStripSolo (int, bool) {}
+    virtual void setStripName (int, const juce::String&) {}
     virtual LoudnessReading getLoudness() const { return {}; }
 };
 

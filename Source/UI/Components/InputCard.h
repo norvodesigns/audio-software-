@@ -19,9 +19,12 @@ public:
     LevelMeter& getMeter() noexcept { return meter; }
 
     std::function<void (bool)> onArmChanged, onMonitorChanged;
+    std::function<void (const juce::String&)> onRenamed;   // double-click the name to rename
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
 
     static constexpr int preferredHeight = 156;
 
@@ -35,7 +38,8 @@ private:
     GainAdvice advice;
     juce::String peakText;
 
-    juce::Rectangle<int> peakArea, adviceArea, ticksArea;
+    juce::Rectangle<int> peakArea, adviceArea, ticksArea, nameArea;
+    InlineRename rename;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (InputCard)
 };

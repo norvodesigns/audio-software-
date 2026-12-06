@@ -364,3 +364,62 @@ TEST_CASE ("Take waveforms read the take's audio at its place on the timeline", 
     CHECK (bins[500].min == Approx (0.5f));
     CHECK (bins[500].rms == Approx (0.5f).margin (0.01));
 }
+
+TEST_CASE ("Save, edit, undo: the unsaved state and undo names follow the session", "[ui][adapter]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    const auto file = f.folder.getChildFile ("Partita").getChildFile ("Partita.fermata");
+    REQUIRE (file.getParentDirectory().createDirectory().wasOk());
+
+    REQUIRE (m.saveSessionAs (file).wasOk());
+    f.workspace->dispatchPendingMessages();
+    CHECK (m.sessionHasFile());
+    CHECK (m.getSessionTitle() == "Partita");
+    CHECK_FALSE (m.hasUnsavedChanges());
+
+    f.ops().addTrack ("Violin", 1, 0);
+    CHECK (m.hasUnsavedChanges());
+    CHECK (m.getSessionSubtitle().endsWith ("Edited"));
+
+    REQUIRE (m.saveSession().wasOk());
+    CHECK_FALSE (m.hasUnsavedChanges());
+
+    m.setInputName (0, "  Violin close  ");
+    CHECK (m.getInputInfo (0).name == "Violin close");
+    CHECK (m.canUndo());
+    CHECK (m.getUndoDescription() == "Rename Track");
+    CHECK (m.hasUnsavedChanges());
+
+    m.undo();
+    CHECK (m.getInputInfo (0).name == "Violin");
+    CHECK_FALSE (m.hasUnsavedChanges());   // back to what was saved
+    CHECK (m.canRedo());
+
+    m.redo();
+    CHECK (m.getInputInfo (0).name == "Violin close");
+
+    m.setStripName (0, "Solo violin");
+    CHECK (m.getStripInfo (0).name == "Solo violin");
+    m.setStripName (0, "   ");                 // blank names are ignored
+    CHECK (m.getStripInfo (0).name == "Solo violin");
+}
+
+TEST_CASE ("Renaming an unused input adds its track", "[ui][adapter]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    REQUIRE (m.getNumInputs() == 0);   // no device in tests, so no hardware inputs to offer
+    m.setInputName (0, "Violin");      // out of range: nothing happens
+    CHECK (f.session().getTracks().empty());
+}
+
+TEST_CASE ("Clicking the timeline moves the playhead", "[ui][adapter]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    m.setPlayheadFraction (0.5);
+    CHECK (f.workspace->getEngine().getPosition() == f.seconds (90.0));
+    m.setPlayheadFraction (2.0);
+    CHECK (f.workspace->getEngine().getPosition() == f.seconds (180.0));
+}

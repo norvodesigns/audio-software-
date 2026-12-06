@@ -25,7 +25,12 @@ public:
         const auto n = model.getNumTakeLanes();
 
         while (lanes.size() > n)  lanes.removeLast();
-        while (lanes.size() < n)  addAndMakeVisible (lanes.add (new Lane()));
+        while (lanes.size() < n)
+        {
+            auto* lane = lanes.add (new Lane());
+            lane->setInterceptsMouseClicks (false, false);   // the panel handles seeking
+            addAndMakeVisible (lane);
+        }
 
         for (int i = 0; i < n; ++i)
         {
@@ -150,6 +155,16 @@ public:
         g.fillRect (juce::Rectangle<float> (x - 1.0f, (float) lanesArea.getY(), 2.0f, (float) lanesArea.getHeight()));
     }
 
+    // Click or drag on the ruler or a lane to move the playhead.
+    void mouseDown (const juce::MouseEvent& e) override { seek (e); }
+    void mouseDrag (const juce::MouseEvent& e) override { seek (e); }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        setMouseCursor (getTimelineArea().contains (e.getPosition()) ? juce::MouseCursor::IBeamCursor
+                                                                     : juce::MouseCursor::NormalCursor);
+    }
+
     void resized() override
     {
         auto r = getLocalBounds().reduced (1);
@@ -165,6 +180,24 @@ public:
     }
 
 private:
+    juce::Rectangle<int> getTimelineArea() const
+    {
+        auto r = getLocalBounds().reduced (1);
+        r.removeFromTop (44 + 1);
+        return r.withTrimmedLeft (laneHeaderWidth);
+    }
+
+    void seek (const juce::MouseEvent& e)
+    {
+        const auto area = getTimelineArea();
+
+        if (! area.contains (e.getMouseDownPosition()))
+            return;
+
+        model.setPlayheadFraction ((double) (e.x - area.getX()) / (double) juce::jmax (1, area.getWidth()));
+        refresh();
+    }
+
     static void paintDiamond (juce::Graphics& g, juce::Point<float> c)
     {
         juce::Path d;
@@ -402,6 +435,7 @@ void RecordPage::rebuildInputs()
         card->setSource ([this, i] { return model.getInputMeter (i); });
         card->onArmChanged = [this, i] (bool on) { model.setInputArmed (i, on); };
         card->onMonitorChanged = [this, i] (bool on) { model.setInputMonitoring (i, on); };
+        card->onRenamed = [this, i] (const juce::String& name) { model.setInputName (i, name); refresh(); };
         addAndMakeVisible (card);
     }
 
