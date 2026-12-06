@@ -133,6 +133,7 @@ struct PitchState
     bool enabled = false;
     juce::String edits;            ///< JSON (pitchcore::PitchEdit); empty = none
     juce::String analysisFile;     ///< project-relative path of the analysis cache; empty = not analysed
+    int analysisVersion = 1;       ///< pitchcore format the cache was written in (absent: 1, as in v0.1)
     Uid renderedSource = 0;
     juce::String renderedEditsHash;
 

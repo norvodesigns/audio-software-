@@ -328,6 +328,7 @@ PitchState PitchState::fromTree (const juce::ValueTree& t)
     p.enabled = static_cast<bool> (t.getProperty (ids::enabled, false));
     p.edits = t[ids::edits].toString();
     p.analysisFile = t[ids::analysisFile].toString();
+    p.analysisVersion = static_cast<int> (t.getProperty (ids::analysisVersion, 1));
     p.renderedSource = static_cast<juce::int64> (t.getProperty (ids::renderedSource, 0));
     p.renderedEditsHash = t[ids::renderedEditsHash].toString();
     return p;

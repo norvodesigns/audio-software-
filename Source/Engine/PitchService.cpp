@@ -23,6 +23,16 @@ namespace
         return p.renderedSource == 0 || sources.getReader (p.renderedSource) != nullptr;
     }
 
+    /** True when there is an analysis cache in the format this build writes. */
+    bool cacheIsCurrent (const PitchState& p)
+    {
+       #if FERMATA_HAS_PITCHCORE
+        return p.analysisFile.isNotEmpty() && p.analysisVersion >= pitchcore::Analysis::kFormatVersion;
+       #else
+        return p.analysisFile.isNotEmpty();
+       #endif
+    }
+
    #if FERMATA_HAS_PITCHCORE
     constexpr int chunk = 1 << 16;
 
@@ -83,7 +93,7 @@ PitchService::State PitchService::getState (Uid source) const
         return State::notAnalysed;
 
     const auto p = session->getPitchState (source);
-    bool hasAnalysis = p.analysisFile.isNotEmpty();
+    bool hasAnalysis = cacheIsCurrent (p);
 
     if (auto it = entries.find (source); it != entries.end())
     {
@@ -227,6 +237,9 @@ std::shared_ptr<Job> PitchService::analyse (Uid source, Instrument instrument, s
         {
             entry.analysis = *result;
             entry.error = {};
+           #if FERMATA_HAS_PITCHCORE
+            self->setPitchCacheProperty (source, ids::analysisVersion, pitchcore::Analysis::kFormatVersion);
+           #endif
             self->setPitchCacheProperty (source, ids::analysisFile, self->session->makeRelativePath (file));
 
             // Renders made from an earlier analysis no longer apply.
@@ -265,6 +278,15 @@ std::shared_ptr<const pitchcore::Analysis> PitchService::getAnalysis (Uid source
     const auto p = session->getPitchState (source);
     if (p.analysisFile.isEmpty())
         return nullptr;
+
+    if (! cacheIsCurrent (p))
+    {
+        // Written by an older pitchcore, so it lacks what analysis finds now (e.g. double stops).
+        // Analyse again in the background; the edits stay, as they're keyed by sample range.
+        if (e.analyseJob == nullptr || e.analyseJob->isFinished())
+            analyse (source);
+        return nullptr;
+    }
 
     juce::MemoryBlock data;
     if (! session->resolvePath (p.analysisFile).loadFileAsData (data))

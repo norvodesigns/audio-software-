@@ -190,6 +190,21 @@ TEST_CASE ("Pitch correction: analyse a take, correct it, play the corrected aud
         auto graph = buildRenderGraph (reopened, ws.getSources(), runtimes);
         CHECK (graph->tracks[0].clipsTopFirst[0].reader == ws.getSources().getReader (source).get());
     }
+
+    // 8. A cache written by an older pitchcore is analysed again in the background, keeping the edits.
+    reopened.findSource (source).getChildWithName (ids::PITCH)
+        .setProperty (ids::analysisVersion, pitchcore::Analysis::kFormatVersion - 1, nullptr);
+    const auto editsBefore = reopened.getPitchState (source).edits;
+    REQUIRE (ws.saveSession().wasOk());
+    REQUIRE (ws.openSession (reopened.getFile()).wasOk());
+    auto& upgraded = ws.getSession();
+    CHECK (ws.getPitch().getState (source) == PitchService::State::notAnalysed);
+    CHECK (ws.getPitch().getAnalysis (source) == nullptr);
+    CHECK (ws.getPitch().getState (source) == PitchService::State::analysing);
+    REQUIRE (pumpUntil ([&] { return ws.getPitch().getState (source) == PitchService::State::analysed; }));
+    CHECK (ws.getPitch().getAnalysis (source) != nullptr);
+    CHECK (upgraded.getPitchState (source).analysisVersion == pitchcore::Analysis::kFormatVersion);
+    CHECK (upgraded.getPitchState (source).edits == editsBefore);
 }
 
 TEST_CASE ("Pitch analysis refuses what it can't do", "[pitch]")

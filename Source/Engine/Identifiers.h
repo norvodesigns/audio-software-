@@ -76,6 +76,7 @@ FERMATA_IDENTIFIER (end)
 FERMATA_IDENTIFIER (enabled)
 FERMATA_IDENTIFIER (edits)
 FERMATA_IDENTIFIER (analysisFile)
+FERMATA_IDENTIFIER (analysisVersion)
 FERMATA_IDENTIFIER (renderedSource)
 FERMATA_IDENTIFIER (renderedEditsHash)
 FERMATA_IDENTIFIER (renderOf)    // on a rendered SOURCE: the source it was rendered from
