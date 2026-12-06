@@ -22,6 +22,8 @@ struct AnalysisSettings {
     /// Refine each frame's pitch from its upper partials. Reduces the pull of the previous note's
     /// reverb tail on the measured pitch in live acoustics.
     bool harmonicRefinement = true;
+    /// Move stretches tracked one or two octaves too low (odd harmonics missing) up to the played note.
+    bool subOctaveCheck = true;
     double absoluteSilenceDb = -75.0;
 
     // --- Note segmentation ---

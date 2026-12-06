@@ -124,6 +124,8 @@ Analysis analyze(const float* const* channels, int numChannels, SampleIndex numS
                 if (c.f0Hz == fr.f0Hz) fr.aperiodicity = c.aperiodicity;
         }
     }
+    if (settings.subOctaveCheck)
+        detail::fixSubOctaves(mono.data(), numSamples, sampleRate, A.hopSize, settings.maxFrequencyHz, f0);
     if (settings.harmonicRefinement) {
         detail::HarmonicRefiner refiner(sampleRate);
         for (int t = 0; t < T; ++t) {

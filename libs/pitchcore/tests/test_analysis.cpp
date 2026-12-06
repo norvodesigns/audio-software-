@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "HarmonicRefiner.h"
 #include "TestSignals.h"
 
 using namespace pitchcore;
@@ -178,4 +179,40 @@ TEST_CASE("Analysis reports progress and can be cancelled", "[analysis]") {
     REQUIRE_THROWS_AS(analyzeMono(x.data(), static_cast<SampleIndex>(x.size()), 48000.0, AnalysisSettings::violin(),
                                   [](double p) { return p < 0.3; }),
                       Cancelled);
+}
+
+TEST_CASE("Stretches tracked one or two octaves too low are moved up to the played note", "[analysis]") {
+    // A doubled period (from a higher note ringing in the room) puts the time-domain track an
+    // octave or two below the note; the missing 1st and 3rd harmonics give it away.
+    const double sr = 48000.0;
+    const int hop = 240;
+    auto check = [&](double playedCents, double trackedHz, double expectedHz) {
+        SynthNote n;
+        n.start = 0.1;
+        n.duration = 0.6;
+        n.cents = playedCents;
+        n.vibratoRate = 5.5;
+        n.vibratoDepth = 15.0;
+        ViolinSynthOptions opt;
+        opt.reverbMix = 0.2;
+        const auto s = synthViolin({n}, 0.9, opt);
+        const auto& x = s.channels[0];
+        std::vector<float> f0(x.size() / hop, 0.0f);
+        for (size_t t = 0; t < f0.size(); ++t) {
+            const double time = static_cast<double>(t * hop) / sr;
+            if (time > 0.15 && time < 0.65) f0[t] = static_cast<float>(trackedHz);
+        }
+        detail::fixSubOctaves(x.data(), static_cast<std::int64_t>(x.size()), sr, hop, 3800.0, f0);
+        for (size_t t = 0; t < f0.size(); ++t) {
+            const double time = static_cast<double>(t * hop) / sr;
+            if (time > 0.15 && time < 0.65) {
+                INFO("played " << playedCents << " tracked " << trackedHz << " frame " << t);
+                REQUIRE(f0[t] == static_cast<float>(expectedHz));
+            }
+        }
+    };
+    check(6700.0, 196.0, 392.0);  // G4 tracked as G3 -> G4
+    check(7900.0, 196.0, 784.0);  // G5 tracked as G3 -> G5
+    check(5500.0, 196.0, 196.0);  // a real open G stays where it is
+    check(6600.0, 370.0, 370.0);  // a correctly tracked F#4 is untouched
 }

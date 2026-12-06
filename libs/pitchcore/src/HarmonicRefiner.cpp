@@ -19,8 +19,7 @@ HarmonicRefiner::HarmonicRefiner(double sampleRate)
     logMag_.resize(static_cast<size_t>(window_ + 1));
 }
 
-double HarmonicRefiner::refine(const float* x, std::int64_t n, std::int64_t center, double f0) {
-    if (f0 <= 0.0) return f0;
+void HarmonicRefiner::spectrum(const float* x, std::int64_t n, std::int64_t center) {
     const int N = fft_.size();
     const std::int64_t start = center - window_ / 2;
     for (int i = 0; i < N; ++i) {
@@ -32,8 +31,31 @@ double HarmonicRefiner::refine(const float* x, std::int64_t n, std::int64_t cent
         buf_[static_cast<size_t>(i)] = v;
     }
     fft_.forward(buf_.data());
-    const double binHz = sampleRate_ / N;
     for (int k = 0; k <= N / 2; ++k) logMag_[static_cast<size_t>(k)] = std::log(std::abs(buf_[static_cast<size_t>(k)]) + 1e-12);
+}
+
+void HarmonicRefiner::harmonicPowers(const float* x, std::int64_t n, std::int64_t center, double f0, double* out, int count) {
+    for (int i = 0; i < count; ++i) out[i] = 0.0;
+    if (f0 <= 0.0) return;
+    spectrum(x, n, center);
+    const int N = fft_.size();
+    const double binHz = sampleRate_ / N;
+    const double fMax = std::min(6000.0, 0.45 * sampleRate_);
+    for (int h = 1; h <= count && h * f0 < fMax; ++h) {
+        const double fc = h * f0;
+        const int k0 = std::max(1, static_cast<int>(std::floor(fc * 0.98 / binHz)));
+        const int k1 = std::min(N / 2, static_cast<int>(std::ceil(fc * 1.02 / binHz)));
+        double best = -1e300;
+        for (int k = k0; k <= k1; ++k) best = std::max(best, logMag_[static_cast<size_t>(k)]);
+        out[h - 1] = std::exp(2.0 * best);
+    }
+}
+
+double HarmonicRefiner::refine(const float* x, std::int64_t n, std::int64_t center, double f0) {
+    if (f0 <= 0.0) return f0;
+    spectrum(x, n, center);
+    const int N = fft_.size();
+    const double binHz = sampleRate_ / N;
 
     // Hann main lobe half-width in Hz (two bins of the unpadded window).
     const double lobe = 2.0 * sampleRate_ / window_;
@@ -79,6 +101,50 @@ double HarmonicRefiner::refine(const float* x, std::int64_t n, std::int64_t cent
     const double refined = num / den;
     if (std::abs(1200.0 * std::log2(refined / f0)) > 35.0) return f0;
     return refined;
+}
+
+int fixSubOctaves(const float* x, std::int64_t n, double sampleRate, int hopSize, double maxHz, std::vector<float>& f0) {
+    constexpr double kOddBelowEven = 0.025;  // 16 dB
+    constexpr double kContinuityCents = 80.0;
+    HarmonicRefiner spec(sampleRate);
+    const int T = static_cast<int>(f0.size());
+    int changed = 0;
+    int t = 0;
+    while (t < T) {
+        if (f0[static_cast<size_t>(t)] <= 0.0f) {
+            ++t;
+            continue;
+        }
+        const int s = t;
+        ++t;
+        while (t < T && f0[static_cast<size_t>(t)] > 0.0f &&
+               std::abs(1200.0 * std::log2(static_cast<double>(f0[static_cast<size_t>(t)]) / f0[static_cast<size_t>(t - 1)])) <
+                   kContinuityCents)
+            ++t;
+        // Run [s, t): harmonic power summed over (every other) frame.
+        double P[8] = {};
+        double maxF = 0.0;
+        const int stride = t - s > 8 ? 2 : 1;
+        for (int k = s; k < t; ++k) {
+            maxF = std::max(maxF, static_cast<double>(f0[static_cast<size_t>(k)]));
+            if ((k - s) % stride) continue;
+            double p[8];
+            spec.harmonicPowers(x, n, static_cast<std::int64_t>(k) * hopSize, f0[static_cast<size_t>(k)], p, 8);
+            for (int i = 0; i < 8; ++i) P[i] += p[i];
+        }
+        float factor = 1.0f;
+        const double odd1 = P[0] + P[2], even1 = P[1] + P[3];
+        if (even1 > 0.0 && odd1 < kOddBelowEven * even1 && 2.0 * maxF <= maxHz) {
+            factor = 2.0f;
+            const double odd2 = P[1] + P[5], even2 = P[3] + P[7];  // harmonics 1, 3 vs 2, 4 of 2*f0
+            if (even2 > 0.0 && odd2 < kOddBelowEven * even2 && 4.0 * maxF <= maxHz) factor = 4.0f;
+        }
+        if (factor != 1.0f) {
+            for (int k = s; k < t; ++k) f0[static_cast<size_t>(k)] *= factor;
+            changed += t - s;
+        }
+    }
+    return changed;
 }
 
 }  // namespace pitchcore::detail
