@@ -10,7 +10,7 @@ namespace pitchcore {
 
 /// Clip/source-wide correction settings. Every per-note value can be overridden by a NoteEdit.
 struct CorrectionSettings {
-    Tuning tuning;
+    Tuning tuning = Tuning::equal(441.0);  ///< Matt's default concert pitch: A = 441 Hz.
     double amount = 1.0;          ///< 0..1: how far note centres move toward their target.
     double vibratoScale = 1.0;    ///< 0..2: 1 keeps the player's vibrato exactly, 0 removes it.
     double driftCorrection = 0.0; ///< 0..1: 0 keeps slow pitch drift within a note, 1 flattens it.

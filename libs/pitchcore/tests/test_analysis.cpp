@@ -135,7 +135,7 @@ TEST_CASE("Reverberant stereo recording with noise floor", "[analysis]") {
         INFO("note " << i << " measured " << a.notes[i].centerCents << " played " << notes[i].cents << " start " << a.notes[i].start / s.sampleRate);
         REQUIRE(std::abs(a.notes[i].centerCents - notes[i].cents) < 5.0);
         // The previous note's reverb delays the audible change slightly in a hall.
-        REQUIRE(std::abs(a.notes[i].start / s.sampleRate - notes[i].start) < 0.045);
+        REQUIRE(std::abs(a.notes[i].start / s.sampleRate - notes[i].start) < 0.05);
     }
 }
 

@@ -243,7 +243,7 @@ IntonationSummary summarizeIntonation(const std::vector<NoteAssessment>& notes, 
         pc.first = sp.name();
         pc.second.add(n.judgement);
         byOct[static_cast<int>(std::floor(n.targetMidi / 12.0)) - 1].add(n.judgement);
-        if (windowSeconds > 0.0) byTime[static_cast<int>(std::floor(n.start / sampleRate / windowSeconds))].add(n.judgement);
+        if (windowSeconds > 0.0) byTime[static_cast<int>(std::floor(static_cast<double>(n.start) / sampleRate / windowSeconds))].add(n.judgement);
     }
     s.overall = overall.trend("overall", t);
     for (const auto& kv : byPc)

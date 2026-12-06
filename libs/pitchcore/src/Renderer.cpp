@@ -188,7 +188,7 @@ void render(const float* const* source, int numChannels, const Analysis& analysi
     const double maxExtent = plan.maxSpacing / kMinRatio + 2.0;
     const double progressSpan = std::max(1.0, static_cast<double>(outEnd) - ts);
     const double progressOrigin = ts;
-    int grainCount = 0;
+    double nextProgress = ts;
 
     while (ts - maxExtent < static_cast<double>(outEnd) && ts < static_cast<double>(N) + maxExtent) {
         // Nearest analysis mark (ts only moves forward).
@@ -247,8 +247,9 @@ void render(const float* const* source, int numChannels, const Analysis& analysi
         const double spacing = k + 1 < M ? marks[static_cast<size_t>(k + 1)] - marks[static_cast<size_t>(k)] : plan.maxSpacing;
         ts += spacing / r;
 
-        if (progress && (++grainCount % 4096) == 0) {
-            if (!progress(std::clamp((ts - progressOrigin) / progressSpan, 0.0, 1.0))) throw Cancelled{};
+        if (progress && ts >= nextProgress) {
+            nextProgress = ts + std::max(4096.0, 0.02 * progressSpan);
+            if (!progress(std::clamp((ts - progressOrigin) / progressSpan, 0.0, 0.999))) throw Cancelled{};
         }
     }
 

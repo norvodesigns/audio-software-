@@ -99,7 +99,7 @@ bool readTuning(const JsonValue& v, Tuning& t, std::string* error) {
         return setError(error, "Unknown temperament '" + v.stringOr("temperament", "") + "'");
     t.temperament = temp;
     t.root = static_cast<int>(v.numberOr("root", 0)) % 12;
-    t.referenceHz = v.numberOr("referenceHz", 440.0);
+    t.referenceHz = v.numberOr("referenceHz", t.referenceHz);
     if (!(t.referenceHz > 300.0 && t.referenceHz < 600.0)) return setError(error, "Reference pitch out of range");
     t.anchorPitchClass = static_cast<int>(v.numberOr("anchor", 9)) % 12;
     t.scaleMask = static_cast<unsigned>(v.numberOr("scaleMask", 4095)) & 0xFFFu;

@@ -50,8 +50,8 @@ TEST_CASE("Correction moves note centres to the tuning and keeps the vibrato", "
     const auto f = outOfTune();
     REQUIRE(f.a.notes.size() == 4);
     PitchEdit edit;
+    edit.settings.tuning.referenceHz = 440.0;
     const auto curve = buildCorrectionCurve(f.a, edit);
-    const auto corrected = correctedPitchCurve(f.a, curve);
     const int expected[4] = {69, 71, 74, 73};
     for (size_t i = 0; i < 4; ++i) {
         const auto& r = curve.notes[i];
@@ -69,6 +69,7 @@ TEST_CASE("Correction moves note centres to the tuning and keeps the vibrato", "
 TEST_CASE("Amount, tolerance, bypass and explicit targets", "[correction]") {
     const auto f = outOfTune();
     PitchEdit edit;
+    edit.settings.tuning.referenceHz = 440.0;  // deviations below are measured against A440
     edit.settings.amount = 0.5;
     auto curve = buildCorrectionCurve(f.a, edit);
     for (size_t i = 0; i < 4; ++i)

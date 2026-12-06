@@ -98,7 +98,7 @@ Analysis analyze(const float* const* channels, int numChannels, SampleIndex numS
             if (f.rmsDb > settings.absoluteSilenceDb) levels.push_back(f.rmsDb);
         double gate = settings.absoluteSilenceDb;
         if (!levels.empty()) {
-            const size_t k = static_cast<size_t>(0.95 * (levels.size() - 1));
+            const size_t k = static_cast<size_t>(0.95 * static_cast<double>(levels.size() - 1));
             std::nth_element(levels.begin(), levels.begin() + static_cast<long>(k), levels.end());
             gate = std::max(gate, static_cast<double>(levels[k]) - settings.silenceBelowLoudDb);
         }

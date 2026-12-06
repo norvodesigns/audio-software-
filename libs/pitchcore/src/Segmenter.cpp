@@ -212,28 +212,39 @@ PitchMeasurement measureFrames(const Analysis& A, int a, int b, int head, int ta
         }
     }
 
-    // Vibrato from the residual raw - centre.
+    // Vibrato from the residual raw - centre: depth from its RMS, rate from its autocorrelation.
     {
+        const size_t n = c.size();
+        std::vector<double> r(n);
         double ss = 0.0;
-        int crossings = 0, sign = 0, firstCross = -1, lastCross = -1;
-        for (size_t i = 0; i < c.size(); ++i) {
-            const double r = raw[i] - c[i];
-            ss += r * r;
-            const int sg = r > 2.0 ? 1 : (r < -2.0 ? -1 : 0);
-            if (sg != 0 && sg != sign) {
-                if (sign != 0) {
-                    ++crossings;
-                    if (firstCross < 0) firstCross = idx[i];
-                    lastCross = idx[i];
-                }
-                sign = sg;
-            }
+        for (size_t i = 0; i < n; ++i) {
+            r[i] = raw[i] - c[i];
+            ss += r[i] * r[i];
         }
-        const double depth = std::sqrt(2.0 * ss / static_cast<double>(c.size()));
-        if (crossings >= 3 && lastCross > firstCross) {
-            const double rate = (crossings - 1) / (2.0 * (lastCross - firstCross) * hopSec);
-            if (rate >= minRate && rate <= maxRate && depth >= 4.0) {
-                m.vibratoRateHz = rate;
+        const double depth = std::sqrt(2.0 * ss / static_cast<double>(n));
+        const int lagMin = std::max(2, static_cast<int>(std::floor(1.0 / (maxRate * hopSec))));
+        // Need about one and a half cycles of the slowest rate searched.
+        const int lagMax = std::min(static_cast<int>(std::ceil(1.0 / (minRate * hopSec))), static_cast<int>(2 * n / 3));
+        if (depth >= 4.0 && lagMax > lagMin + 1) {
+            std::vector<double> ac(static_cast<size_t>(lagMax + 2), 0.0);
+            for (int lag = 0; lag <= lagMax + 1; ++lag) {
+                double acc = 0.0;
+                for (size_t i = 0; i + static_cast<size_t>(lag) < n; ++i) acc += r[i] * r[i + static_cast<size_t>(lag)];
+                ac[static_cast<size_t>(lag)] = acc / static_cast<double>(n - static_cast<size_t>(lag));
+            }
+            int best = -1;
+            for (int lag = lagMin; lag <= lagMax; ++lag) {
+                const double v = ac[static_cast<size_t>(lag)];
+                if (v > ac[static_cast<size_t>(lag - 1)] && v >= ac[static_cast<size_t>(lag + 1)] && v > 0.3 * ac[0]) {
+                    best = lag;
+                    break;
+                }
+            }
+            if (best > 0) {
+                const double y0 = ac[static_cast<size_t>(best - 1)], y1 = ac[static_cast<size_t>(best)], y2 = ac[static_cast<size_t>(best + 1)];
+                const double den = y0 - 2.0 * y1 + y2;
+                const double off = den < 0.0 ? 0.5 * (y0 - y2) / den : 0.0;
+                m.vibratoRateHz = 1.0 / ((best + off) * hopSec);
                 m.vibratoDepthCents = depth;
             }
         }
