@@ -43,7 +43,7 @@ auto arrows = assessNotes(analysis, edit.settings.tuning, edit.settings.targets)
 - Where the correction is zero, output equals input exactly.
 - `analyze`, `buildCorrectionCurve` and `render` are pure and thread-safe; long calls take a
   progress callback that can cancel (throws `Cancelled`).
-- Cost (one core, stereo 44.1 kHz): analysis about 25x real time; correction curve 75 ms for a
+- Cost (one core, stereo 44.1 kHz): analysis about 35x real time; correction curve 75 ms for a
   19.4-minute take (5 ms when `DetectedTargets` are cached across per-note edits); render about
   300x real time.
 

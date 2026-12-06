@@ -22,7 +22,9 @@ private:
     void transform(std::complex<double>* data, bool inverse) const;
     int n_;
     std::vector<int> bitrev_;
-    std::vector<std::complex<double>> twiddles_;
+    // Twiddles of every stage stored contiguously (stage with half-size h starts at h - 1), split
+    // into real and imaginary parts so the butterflies stream through memory.
+    std::vector<double> twRe_, twIm_;
 };
 
 }  // namespace pitchcore::detail

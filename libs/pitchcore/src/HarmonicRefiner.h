@@ -27,7 +27,9 @@ private:
 
     double sampleRate_;
     int window_;
+    int fftSize_;  ///< Zero-padded real FFT size (2 x window); computed with a complex FFT of half that size.
     Fft fft_;
+    std::vector<double> twRe_, twIm_;
     std::vector<double> hann_;
     std::vector<std::complex<double>> buf_;
     std::vector<double> logMag_;

@@ -12,33 +12,49 @@ constexpr double kPi = 3.14159265358979323846;
 HarmonicRefiner::HarmonicRefiner(double sampleRate)
     : sampleRate_(sampleRate),
       window_(Fft::nextPowerOfTwo(static_cast<int>(sampleRate * 0.04))),
-      fft_(2 * window_) {
+      fftSize_(2 * window_),
+      fft_(window_) {
     hann_.resize(static_cast<size_t>(window_));
     for (int i = 0; i < window_; ++i) hann_[static_cast<size_t>(i)] = 0.5 - 0.5 * std::cos(2.0 * kPi * (i + 0.5) / window_);
-    buf_.resize(static_cast<size_t>(2 * window_));
+    buf_.resize(static_cast<size_t>(window_));
     logMag_.resize(static_cast<size_t>(window_ + 1));
+    twRe_.resize(static_cast<size_t>(window_ + 1));
+    twIm_.resize(static_cast<size_t>(window_ + 1));
+    for (int k = 0; k <= window_; ++k) {
+        twRe_[static_cast<size_t>(k)] = std::cos(-2.0 * kPi * k / fftSize_);
+        twIm_[static_cast<size_t>(k)] = std::sin(-2.0 * kPi * k / fftSize_);
+    }
 }
 
 void HarmonicRefiner::spectrum(const float* x, std::int64_t n, std::int64_t center) {
-    const int N = fft_.size();
+    // Real-input FFT of size N = 2 * window (window zero-padded 2x) through one complex FFT of
+    // size N / 2: pack even/odd samples as real/imaginary parts, then split the spectra.
+    const int N = fftSize_, H = N / 2;
     const std::int64_t start = center - window_ / 2;
-    for (int i = 0; i < N; ++i) {
-        double v = 0.0;
-        if (i < window_) {
-            const std::int64_t idx = start + i;
-            if (idx >= 0 && idx < n) v = x[idx] * hann_[static_cast<size_t>(i)];
-        }
-        buf_[static_cast<size_t>(i)] = v;
-    }
+    auto sample = [&](int i) -> double {
+        if (i >= window_) return 0.0;
+        const std::int64_t idx = start + i;
+        return (idx >= 0 && idx < n) ? x[idx] * hann_[static_cast<size_t>(i)] : 0.0;
+    };
+    for (int m = 0; m < H; ++m) buf_[static_cast<size_t>(m)] = {sample(2 * m), sample(2 * m + 1)};
     fft_.forward(buf_.data());
-    for (int k = 0; k <= N / 2; ++k) logMag_[static_cast<size_t>(k)] = std::log(std::abs(buf_[static_cast<size_t>(k)]) + 1e-12);
+    for (int k = 0; k <= H; ++k) {
+        const auto& zk = buf_[static_cast<size_t>(k % H)];
+        const auto& zc = buf_[static_cast<size_t>((H - k) % H)];
+        const double zr = zk.real(), zi = zk.imag(), cr = zc.real(), ci = -zc.imag();
+        const double er = 0.5 * (zr + cr), ei = 0.5 * (zi + ci);  // spectrum of the even samples
+        const double orr = 0.5 * (zi - ci), oi = -0.5 * (zr - cr);  // spectrum of the odd samples
+        const double wr = twRe_[static_cast<size_t>(k)], wi = twIm_[static_cast<size_t>(k)];
+        const double re = er + wr * orr - wi * oi, im = ei + wr * oi + wi * orr;
+        logMag_[static_cast<size_t>(k)] = std::log(std::sqrt(re * re + im * im) + 1e-12);
+    }
 }
 
 void HarmonicRefiner::harmonicPowers(const float* x, std::int64_t n, std::int64_t center, double f0, double* out, int count) {
     for (int i = 0; i < count; ++i) out[i] = 0.0;
     if (f0 <= 0.0) return;
     spectrum(x, n, center);
-    const int N = fft_.size();
+    const int N = fftSize_;
     const double binHz = sampleRate_ / N;
     const double fMax = std::min(6000.0, 0.45 * sampleRate_);
     for (int h = 1; h <= count && h * f0 < fMax; ++h) {
@@ -54,7 +70,7 @@ void HarmonicRefiner::harmonicPowers(const float* x, std::int64_t n, std::int64_
 double HarmonicRefiner::refine(const float* x, std::int64_t n, std::int64_t center, double f0) {
     if (f0 <= 0.0) return f0;
     spectrum(x, n, center);
-    const int N = fft_.size();
+    const int N = fftSize_;
     const double binHz = sampleRate_ / N;
 
     // Hann main lobe half-width in Hz (two bins of the unpadded window).
