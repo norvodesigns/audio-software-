@@ -68,6 +68,9 @@ TEST_CASE("Targets follow key and scale degree, not equal temperament", "[target
     REQUIRE(T(7) - T(0) == Approx(1200.0).margin(1.0));
     REQUIRE(T(2) - T(0) > 404.0);
     REQUIRE(T(6) - T(0) > 1106.0);
+    // Cached targets give the same curve (the UI re-solves only when tuning/target settings change).
+    const auto cached = buildCorrectionCurve(t.a, PitchEdit{}, detectedNoteTargets(t.a, CorrectionSettings{}.tuning, TargetSettings{}));
+    REQUIRE(cached.shiftCents == curve.shiftCents);
     // Equal temperament would be wrong by several cents on the third and the leading tone, so a
     // take played in exact equal temperament gets corrected there.
     REQUIRE(curve.notes[2].centerShiftCents > 2.0);

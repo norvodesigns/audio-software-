@@ -107,6 +107,10 @@ bool CorrectionCurve::isIdentity() const {
 }
 
 CorrectionCurve buildCorrectionCurve(const Analysis& A, const PitchEdit& E) {
+    return buildCorrectionCurve(A, E, detectedNoteTargets(A, E.settings.tuning, E.settings.targets));
+}
+
+CorrectionCurve buildCorrectionCurve(const Analysis& A, const PitchEdit& E, const DetectedTargets& targets) {
     const int T = static_cast<int>(A.frames.size());
     CorrectionCurve curve;
     curve.shiftCents.assign(static_cast<size_t>(T), 0.0f);
@@ -118,7 +122,6 @@ CorrectionCurve buildCorrectionCurve(const Analysis& A, const PitchEdit& E) {
     std::vector<double> base, vib, drift, formant;
     std::vector<int> owner(static_cast<size_t>(T), -1);
 
-    const DetectedTargets targets = detectedNoteTargets(A, S.tuning, S.targets);
     curve.keys = targets.keys;
     curve.keysEstimated = targets.keysEstimated;
 
@@ -128,7 +131,8 @@ CorrectionCurve buildCorrectionCurve(const Analysis& A, const PitchEdit& E) {
         r.noteIndex = static_cast<int>(i);
         const NoteEdit* e = E.findEdit(n);
         const bool explicitTarget = e && e->targetCents.has_value();
-        const DetectedTarget& auto_ = targets.notes[i];
+        static const DetectedTarget kNone{};
+        const DetectedTarget& auto_ = i < targets.notes.size() ? targets.notes[i] : kNone;
         r.spelling = auto_.spelling;
         r.scaleDegree = auto_.scaleDegree;
         r.keyIndex = auto_.keyIndex;

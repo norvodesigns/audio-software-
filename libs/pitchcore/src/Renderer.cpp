@@ -1,5 +1,7 @@
 #include "pitchcore/Renderer.h"
 
+#include <memory>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -143,29 +145,32 @@ private:
     }
 };
 
-void copyRange(const float* const* source, int numChannels, SampleIndex total, SampleIndex start, SampleIndex num,
-               float* const* dest) {
-    for (int ch = 0; ch < numChannels; ++ch) {
-        for (SampleIndex i = 0; i < num; ++i) {
-            const SampleIndex s = start + i;
-            dest[ch][i] = (s >= 0 && s < total) ? source[ch][s] : 0.0f;
-        }
-    }
-}
 
 }  // namespace
 
-void render(const float* const* source, int numChannels, const Analysis& analysis, const CorrectionCurve& curve,
-            SampleIndex startSample, SampleIndex numSamples, float* const* dest, const ProgressCallback& progress) {
+namespace {
+
+/// Shared implementation. `source` holds samples [srcStart, srcStart + srcLength) of the full
+/// source; reads outside it (and outside [0, N)) are zero.
+void renderImpl(const float* const* sourceWindow, SampleIndex srcStart, SampleIndex srcLength, int numChannels,
+                const Analysis& analysis, const CorrectionCurve& curve, const Plan* prepared, SampleIndex startSample,
+                SampleIndex numSamples, float* const* dest, const ProgressCallback& progress) {
     if (numSamples <= 0 || numChannels <= 0) return;
     const SampleIndex N = analysis.numSamples;
     if (curve.isIdentity() || analysis.frames.empty()) {
-        copyRange(source, numChannels, N, startSample, numSamples, dest);
+        for (int ch = 0; ch < numChannels; ++ch)
+            for (SampleIndex i = 0; i < numSamples; ++i) {
+                const SampleIndex s = startSample + i - srcStart;
+                dest[ch][i] = (startSample + i < N && s >= 0 && s < srcLength) ? sourceWindow[ch][s] : 0.0f;
+            }
         if (progress) progress(1.0);
         return;
     }
+    const SampleIndex winLen = std::min(srcLength, N - srcStart);
 
-    const Plan plan(analysis, curve);
+    std::unique_ptr<Plan> own;
+    if (!prepared) own = std::make_unique<Plan>(analysis, curve);
+    const Plan& plan = prepared ? *prepared : *own;
     const auto& marks = plan.marks;
     const int M = static_cast<int>(marks.size());
     const SampleIndex outStart = startSample, outEnd = startSample + numSamples;
@@ -220,8 +225,9 @@ void render(const float* const* source, int numChannels, const Analysis& analysi
                     const size_t o = static_cast<size_t>(n - outStart);
                     wsum[o] += w;
                     for (int ch = 0; ch < numChannels; ++ch) {
-                        const float x = exact ? ((src >= 0 && src < N) ? source[ch][src] : 0.0f)
-                                              : detail::applyTaps(source[ch], N, src, taps);
+                        const SampleIndex w0 = src - srcStart;
+                        const float x = exact ? ((w0 >= 0 && w0 < winLen) ? sourceWindow[ch][w0] : 0.0f)
+                                              : detail::applyTaps(sourceWindow[ch], winLen, w0, taps);
                         dest[ch][o] += static_cast<float>(w * x);
                     }
                 }
@@ -235,7 +241,8 @@ void render(const float* const* source, int numChannels, const Analysis& analysi
                     const size_t o = static_cast<size_t>(n - outStart);
                     wsum[o] += w;
                     for (int ch = 0; ch < numChannels; ++ch)
-                        dest[ch][o] += static_cast<float>(w * detail::applyTaps(source[ch], N, static_cast<SampleIndex>(fl), taps));
+                        dest[ch][o] += static_cast<float>(
+                            w * detail::applyTaps(sourceWindow[ch], winLen, static_cast<SampleIndex>(fl) - srcStart, taps));
                 }
             }
         }
@@ -262,6 +269,71 @@ void render(const float* const* source, int numChannels, const Analysis& analysi
         }
     }
     if (progress) progress(1.0);
+}
+
+}  // namespace
+
+void render(const float* const* source, int numChannels, const Analysis& analysis, const CorrectionCurve& curve,
+            SampleIndex startSample, SampleIndex numSamples, float* const* dest, const ProgressCallback& progress) {
+    renderImpl(source, 0, analysis.numSamples, numChannels, analysis, curve, nullptr, startSample, numSamples, dest,
+               progress);
+}
+
+namespace {
+SampleRange requiredRange(const Analysis& analysis, const CorrectionCurve& curve, const Plan* plan,
+                          SampleIndex startSample, SampleIndex numSamples) {
+    const SampleIndex N = analysis.numSamples;
+    SampleRange r;
+    if (numSamples <= 0) return r;
+    SampleIndex context = 0;
+    if (!curve.isIdentity() && !analysis.frames.empty()) {
+        // A grain read stays within 1.5 mark spacings of its output position (nearest-mark
+        // selection, formant read rates 0.5..2), plus the interpolation taps.
+        std::unique_ptr<Plan> own;
+        if (!plan) own = std::make_unique<Plan>(analysis, curve);
+        const double spacing = (plan ? *plan : *own).maxSpacing;
+        context = static_cast<SampleIndex>(std::ceil(1.5 * spacing)) + detail::SincInterpolator::kHalfWidth + 4;
+    }
+    r.start = std::clamp<SampleIndex>(startSample - context, 0, N);
+    r.end = std::clamp<SampleIndex>(startSample + numSamples + context, 0, N);
+    return r;
+}
+}  // namespace
+
+SampleRange requiredSourceRange(const Analysis& analysis, const CorrectionCurve& curve, SampleIndex startSample,
+                                SampleIndex numSamples) {
+    return requiredRange(analysis, curve, nullptr, startSample, numSamples);
+}
+
+void renderFromWindow(const float* const* source, SampleIndex sourceStart, SampleIndex sourceLength, int numChannels,
+                      const Analysis& analysis, const CorrectionCurve& curve, SampleIndex startSample,
+                      SampleIndex numSamples, float* const* dest, const ProgressCallback& progress) {
+    renderImpl(source, sourceStart, sourceLength, numChannels, analysis, curve, nullptr, startSample, numSamples, dest,
+               progress);
+}
+
+struct PreparedRender::Impl {
+    Impl(const Analysis& a, const CorrectionCurve& c) : analysis(a), curve(c), plan(analysis, curve) {}
+    Analysis analysis;
+    CorrectionCurve curve;
+    Plan plan;
+};
+
+PreparedRender::PreparedRender(const Analysis& analysis, const CorrectionCurve& curve)
+    : impl_(std::make_unique<Impl>(analysis, curve)) {}
+PreparedRender::~PreparedRender() = default;
+PreparedRender::PreparedRender(PreparedRender&&) noexcept = default;
+PreparedRender& PreparedRender::operator=(PreparedRender&&) noexcept = default;
+
+SampleRange PreparedRender::requiredSourceRange(SampleIndex startSample, SampleIndex numSamples) const {
+    return requiredRange(impl_->analysis, impl_->curve, &impl_->plan, startSample, numSamples);
+}
+
+void PreparedRender::render(const float* const* source, SampleIndex sourceStart, SampleIndex sourceLength,
+                            int numChannels, SampleIndex startSample, SampleIndex numSamples, float* const* dest,
+                            const ProgressCallback& progress) const {
+    renderImpl(source, sourceStart, sourceLength, numChannels, impl_->analysis, impl_->curve, &impl_->plan, startSample,
+               numSamples, dest, progress);
 }
 
 void renderAll(const float* const* source, int numChannels, const Analysis& analysis, const PitchEdit& edit,

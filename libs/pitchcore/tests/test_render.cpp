@@ -261,6 +261,46 @@ TEST_CASE("Any sub-range renders identically to the full render", "[render]") {
             REQUIRE(rr[static_cast<size_t>(i)] == full.channels[1][static_cast<size_t>(rg[0] + i)]);
         }
     }
+
+    // Chunked rendering for long takes: only the required window of the source is needed, and the
+    // result is still bit-identical (also with a formant shift, where grains are read at another rate).
+    for (double formant : {0.0, 350.0}) {
+        PitchEdit e = edit;
+        e.settings.formantShiftCents = formant;
+        const auto c = buildCorrectionCurve(a, e);
+        const auto ref = renderFull(s, a, e);
+        for (const auto& rg : ranges) {
+            const SampleRange need = requiredSourceRange(a, c, rg[0], rg[1]);
+            REQUIRE(need.start <= rg[0]);
+            REQUIRE(need.end >= std::min<SampleIndex>(s.numSamples(), rg[0] + rg[1]));
+            REQUIRE(need.end - need.start <= rg[1] + static_cast<SampleIndex>(0.03 * s.sampleRate));
+            std::vector<std::vector<float>> window(2);
+            std::vector<const float*> in;
+            for (int ch = 0; ch < 2; ++ch) {
+                const auto& src = s.channels[static_cast<size_t>(ch)];
+                window[static_cast<size_t>(ch)].assign(src.begin() + need.start, src.begin() + need.end);
+                in.push_back(window[static_cast<size_t>(ch)].data());
+            }
+            std::vector<float> l(static_cast<size_t>(rg[1])), rr(static_cast<size_t>(rg[1]));
+            float* out[2] = {l.data(), rr.data()};
+            renderFromWindow(in.data(), need.start, need.end - need.start, 2, a, c, rg[0], rg[1], out);
+            for (SampleIndex i = 0; i < rg[1]; ++i) {
+                INFO("formant " << formant << " range start " << rg[0] << " offset " << i);
+                REQUIRE(l[static_cast<size_t>(i)] == ref.channels[0][static_cast<size_t>(rg[0] + i)]);
+                REQUIRE(rr[static_cast<size_t>(i)] == ref.channels[1][static_cast<size_t>(rg[0] + i)]);
+            }
+            // Same through a prepared render (marks computed once for all chunks).
+            const PreparedRender prepared(a, c);
+            const SampleRange need2 = prepared.requiredSourceRange(rg[0], rg[1]);
+            REQUIRE(need2.start == need.start);
+            REQUIRE(need2.end == need.end);
+            std::vector<float> l2(static_cast<size_t>(rg[1])), r2(static_cast<size_t>(rg[1]));
+            float* out2[2] = {l2.data(), r2.data()};
+            prepared.render(in.data(), need.start, need.end - need.start, 2, rg[0], rg[1], out2);
+            REQUIRE(l2 == l);
+            REQUIRE(r2 == rr);
+        }
+    }
 }
 
 TEST_CASE("Editing one note only changes a bounded region", "[render]") {

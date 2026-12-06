@@ -82,8 +82,14 @@ struct CorrectionCurve {
     bool isIdentity() const;
 };
 
-/// Build the per-frame correction. Cheap: call on every UI edit.
+/// Build the per-frame correction. Pure and thread-safe. Cost is dominated by the target model
+/// (about 40 ms for a 10-minute take); use the overload below to skip it on per-note edits.
 CorrectionCurve buildCorrectionCurve(const Analysis& analysis, const PitchEdit& edit);
+
+/// Same, with targets from detectedNoteTargets(analysis, edit.settings.tuning, edit.settings.targets).
+/// Targets depend only on the analysis, the tuning and the target settings, so they can be cached
+/// across per-note edits; the rest costs about 5 ms for a 10-minute take.
+CorrectionCurve buildCorrectionCurve(const Analysis& analysis, const PitchEdit& edit, const DetectedTargets& targets);
 
 /// Corrected pitch per frame in cents (NaN where unvoiced), for drawing in the pitch editor.
 std::vector<float> correctedPitchCurve(const Analysis& analysis, const CorrectionCurve& curve);
