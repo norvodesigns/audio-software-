@@ -129,4 +129,109 @@ private:
     mutable std::vector<PeakBin> scratch;
 };
 
+//==============================================================================
+/** A comp lane as heard: clips in z-order with their gains and fades, the upper clip's fade
+    letting the one beneath show through, as the mixer does. Peaks come from the WaveformCache,
+    so this is a drawing (fades are applied per bin), not a render. */
+class WorkspaceShellModel::HeardWaveform : public WaveformSource
+{
+public:
+    explicit HeardWaveform (const WorkspaceShellModel& m) : owner (m) {}
+
+    /** `newClips` in z-order, top last. */
+    void set (std::vector<ClipData> newClips, int channels)
+    {
+        auto same = clips.size() == newClips.size() && channels == numChannels;
+
+        for (size_t i = 0; same && i < clips.size(); ++i)
+        {
+            const auto& a = clips[i];
+            const auto& b = newClips[i];
+            same = a.uid == b.uid && a.source == b.source && a.start == b.start && a.offset == b.offset
+                && a.length == b.length && juce::exactlyEqual (a.gainDb, b.gainDb) && a.fadeIn == b.fadeIn
+                && a.fadeOut == b.fadeOut && a.fadeInCurve == b.fadeInCurve && a.fadeOutCurve == b.fadeOutCurve;
+        }
+
+        if (! same)
+        {
+            clips = std::move (newClips);
+            numChannels = juce::jmax (1, channels);
+            ++version;
+        }
+    }
+
+    juce::int64 getLengthInSamples() const override { return owner.getTimelineLengthSamples(); }
+    double getSampleRate() const override           { return owner.sampleRate(); }
+    int getNumChannels() const override             { return numChannels; }
+    juce::uint32 getVersion() const override        { return version + owner.waveformVersion; }
+
+    void getBins (int channel, juce::int64 startSample, int numBins, double samplesPerBin,
+                  std::vector<Bin>& out) const override
+    {
+        out.assign ((size_t) juce::jmax (0, numBins), {});
+
+        if (samplesPerBin <= 0.0 || numBins <= 0)
+            return;
+
+        remaining.assign ((size_t) numBins, 1.0f);
+
+        for (auto it = clips.rbegin(); it != clips.rend(); ++it)   // top first
+        {
+            const auto& clip = *it;
+            const auto first = juce::jmax (0, (int) std::ceil ((double) (clip.start - startSample) / samplesPerBin));
+            const auto last  = juce::jmin (numBins, (int) std::floor ((double) (clip.end() - startSample) / samplesPerBin));
+            const auto count = last - first;
+
+            if (count <= 0)
+                continue;
+
+            scratch.resize ((size_t) count);
+            const auto timelineStart = (double) startSample + first * samplesPerBin;
+            const auto sourceStart = clip.offset + (SampleTime) std::llround (timelineStart - (double) clip.start);
+
+            if (! owner.workspace.getWaveforms().getBins (clip.source, juce::jmin (channel, numChannels - 1),
+                                                          sourceStart, samplesPerBin, count, scratch.data()))
+                continue;   // still building; the cache broadcasts when it's ready
+
+            const auto gain = juce::Decibels::decibelsToGain (clip.gainDb, -144.0f);
+
+            for (int i = 0; i < count; ++i)
+            {
+                const auto t = (SampleTime) (timelineStart + (i + 0.5) * samplesPerBin);
+                float presence = 1.0f;
+                bool powerLaw = false;
+
+                if (clip.fadeIn > 0 && t < clip.start + clip.fadeIn)
+                {
+                    presence *= fadeInGain (clip.fadeInCurve, (float) ((double) (t - clip.start) / (double) clip.fadeIn));
+                    powerLaw = powerLaw || isPowerComplementary (clip.fadeInCurve);
+                }
+
+                if (clip.fadeOut > 0 && t >= clip.end() - clip.fadeOut)
+                {
+                    presence *= fadeInGain (clip.fadeOutCurve, (float) ((double) (clip.end() - t) / (double) clip.fadeOut));
+                    powerLaw = powerLaw || isPowerComplementary (clip.fadeOutCurve);
+                }
+
+                auto& r = remaining[(size_t) (first + i)];
+                const auto w = gain * presence * r;
+                auto& o = out[(size_t) (first + i)];
+                const auto& b = scratch[(size_t) i];
+                o.min += b.min * w;
+                o.max += b.max * w;
+                o.rms += b.rms * w;
+                r *= complementGain (presence, powerLaw);
+            }
+        }
+    }
+
+private:
+    const WorkspaceShellModel& owner;
+    std::vector<ClipData> clips;
+    int numChannels = 1;
+    juce::uint32 version = 0;
+    mutable std::vector<PeakBin> scratch;
+    mutable std::vector<float> remaining;
+};
+
 } // namespace fermata::ui

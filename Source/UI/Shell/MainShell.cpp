@@ -4,7 +4,7 @@
 #include "CompPage.h"
 #include "PitchPage.h"
 #include "PracticePage.h"
-#include "PlaceholderPage.h"
+#include "EditPage.h"
 
 namespace fermata::ui
 {
@@ -20,8 +20,7 @@ MainShell::MainShell (ShellModel& m) : model (m)
     pages[HeaderBar::practice] = std::make_unique<PracticePage> (model);
     pages[HeaderBar::record] = std::make_unique<RecordPage> (model);
     pages[HeaderBar::comp]   = std::make_unique<CompPage> (model);
-    pages[HeaderBar::edit]   = std::make_unique<PlaceholderPage> ("Edit and repair",
-        "Waveform and spectrum together. Page turns, bow clicks and chair creaks are found for you and healed in place, and nothing you do is destructive.");
+    pages[HeaderBar::edit]   = std::make_unique<EditPage> (model);
     pages[HeaderBar::pitch]  = std::make_unique<PitchPage> (model);
     pages[HeaderBar::mix]    = std::make_unique<MixPage> (model);
 
@@ -105,6 +104,9 @@ void MainShell::refreshAll()
 
     if (auto* practicePage = getPracticePage())
         practicePage->refresh();
+
+    if (auto* editPage = getEditPage())
+        editPage->refresh();
 }
 
 CompPage* MainShell::getCompPage() const
@@ -120,6 +122,11 @@ PitchPage* MainShell::getPitchPage() const
 PracticePage* MainShell::getPracticePage() const
 {
     return dynamic_cast<PracticePage*> (pages[HeaderBar::practice].get());
+}
+
+EditPage* MainShell::getEditPage() const
+{
+    return dynamic_cast<EditPage*> (pages[HeaderBar::edit].get());
 }
 
 void MainShell::paint (juce::Graphics& g)

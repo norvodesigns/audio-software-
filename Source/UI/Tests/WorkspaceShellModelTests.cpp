@@ -903,7 +903,10 @@ TEST_CASE ("Pitch: the comp's notes against their targets, corrected one undo st
     pitch->analysePitch (all);
     CHECK (pitch->getPitchVersion() != version);
     CHECK (pitch->getPitchStatus (all) == ui::PitchStatus::analysing);
-    REQUIRE (pumpUntil ([&] { return pitch->getPitchStatus (all) != ui::PitchStatus::analysing; }));
+    // Until the engine publishes a finished analysis on the message thread, the status can read
+    // "not analysed" for a moment after "analysing"; wait for it to settle.
+    REQUIRE (pumpUntil ([&] { const auto s = pitch->getPitchStatus (all);
+                              return s == ui::PitchStatus::ready || s == ui::PitchStatus::failed; }));
     REQUIRE (pitch->getPitchStatus (all) == ui::PitchStatus::ready);
     CHECK (f.errors.isEmpty());
 
@@ -1152,3 +1155,191 @@ TEST_CASE ("Practice: a take followed through the score, every note judged", "[u
     CHECK_FALSE (m.getTransportState().looping);
 }
 #endif
+
+//==============================================================================
+// Edit workspace
+
+namespace
+{
+    /** A steady tone, so levels before and after an edit compare simply. */
+    juce::File writeTone (const juce::File& file, double rate, double seconds, float amplitude)
+    {
+        juce::AudioBuffer<float> buffer (1, (int) (seconds * rate));
+        for (int i = 0; i < buffer.getNumSamples(); ++i)
+            buffer.setSample (0, i, amplitude * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 440.0 * i / rate));
+
+        file.getParentDirectory().createDirectory();
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+        auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}
+                                                       .withSampleRate (rate).withNumChannels (1).withBitsPerSample (24));
+        REQUIRE (writer != nullptr);
+        REQUIRE (writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples()));
+        return file;
+    }
+
+    /** RMS of the heard comp over 50 ms from `at`. */
+    float heardLevel (const ui::HeardAudio& audio, SampleTime at)
+    {
+        std::vector<float> samples (2400);
+        audio.read (samples.data(), at, (int) samples.size());
+        double sum = 0.0;
+        for (auto s : samples)
+            sum += (double) s * s;
+        return (float) std::sqrt (sum / (double) samples.size());
+    }
+}
+
+TEST_CASE ("Edit: split, gain, fades, silence and delete on every track, each one step in the history", "[ui][adapter][edit]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    auto* edit = m.getEditModel();
+    REQUIRE (edit != nullptr);
+    REQUIRE (f.workspace->newSession (f.folder, "Edits", 48000.0).wasOk());
+    f.workspace->dispatchPendingMessages();
+
+    CHECK (edit->getEditPieces().empty());
+    CHECK_FALSE (edit->splitAt (f.seconds (1.0)));
+
+    // One take on two mics, 10 s of a steady tone.
+    const auto file = writeTone (f.session().getAudioFolder().getChildFile ("tone.wav"), 48000.0, 10.0, 0.5f);
+    const auto close = f.ops().addTrack ("Close", 1, 0);
+    const auto room = f.ops().addTrack ("Room", 2, 1);
+    SourceData src;
+    src.file = f.session().makeRelativePath (file);
+    src.numChannels = 1;
+    src.length = f.seconds (10.0);
+    src.sampleRate = 48000.0;
+    src.origin = "recorded";
+    src.take = f.session().allocateTakeNumber();
+    const auto source = f.ops().addSource (src);
+
+    for (auto track : { close, room })
+    {
+        ClipData clip;
+        clip.source = source;
+        clip.take = src.take;
+        clip.length = f.seconds (10.0);
+        clip.lane = 1;
+        REQUIRE (f.ops().addClip (track, clip) != 0);
+        clip.lane = compLane;
+        REQUIRE (f.ops().addClip (track, clip) != 0);
+    }
+
+    auto pieces = edit->getEditPieces();
+    REQUIRE (pieces.size() == 1);
+    CHECK (pieces[0].start == 0);
+    CHECK (pieces[0].end == f.seconds (10.0));
+    CHECK_FALSE (pieces[0].joinedBefore);
+    CHECK (pieces[0].label == "Take 1");
+    REQUIRE (edit->getEditWaveform() != nullptr);
+
+    auto heard = edit->getHeardAudio();
+    REQUIRE (heard != nullptr);
+    const auto level = heardLevel (*heard, f.seconds (3.0));
+    CHECK (level > 0.2f);
+    CHECK (heardLevel (*heard, f.seconds (10.5)) < 1.0e-4f);   // past the end: silence
+
+    auto countClips = [&] (Uid track) { return f.session().getClips (track, compLane).size(); };
+
+    // Split: a join in the Edit page, but not an edit between takes on the Comp page
+    REQUIRE (edit->splitAt (f.seconds (5.0)));
+    CHECK (m.getUndoDescription() == "Split at 0:05.0");
+    CHECK (edit->getEditPieces().size() == 2);
+    CHECK (edit->getEditPieces()[0].joinedAfter);
+    CHECK (countClips (room) == 2);
+    CHECK (m.getComp()->getCompSegments().size() == 1);
+    CHECK (m.getComp()->getCompEdits().empty());
+    m.undo();
+    CHECK (edit->getEditPieces().size() == 1);
+
+    // Gain on a range: joins with short crossfades at its edges, on both tracks
+    REQUIRE (edit->changeGain (f.seconds (2.0), f.seconds (4.0), 6.0f));
+    pieces = edit->getEditPieces();
+    REQUIRE (pieces.size() == 3);
+    CHECK (near (pieces[0].end, f.seconds (2.0), 2));
+    CHECK (near (pieces[2].start, f.seconds (4.0), 2));
+    CHECK (pieces[1].gainDb == Approx (6.0f));
+    CHECK (pieces[0].gainDb == Approx (0.0f));
+    CHECK (m.getUndoDescription() == juce::String ("Gain +6.0 dB, 2.00 s at 0:02.0"));
+    REQUIRE (edit->getRangeGain (f.seconds (2.0), f.seconds (4.0)).has_value());
+    CHECK (*edit->getRangeGain (f.seconds (2.0), f.seconds (4.0)) == Approx (6.0f));
+    CHECK_FALSE (edit->getRangeGain (f.seconds (1.0), f.seconds (3.0)).has_value());   // mixed
+
+    int roomRaised = 0;
+    for (const auto& c : f.session().getClips (room, compLane))
+        roomRaised += std::abs (c.gainDb - 6.0f) < 0.01f ? 1 : 0;
+    CHECK (roomRaised == 1);
+
+    // Again on the same range: the same pieces, the gain adds up
+    const auto clipsBefore = countClips (close);
+    REQUIRE (edit->changeGain (f.seconds (2.0), f.seconds (4.0), -2.0f));
+    CHECK (countClips (close) == clipsBefore);
+    CHECK (*edit->getRangeGain (f.seconds (2.0), f.seconds (4.0)) == Approx (4.0f));
+
+    // What is heard follows
+    heard = edit->getHeardAudio();
+    CHECK (heardLevel (*heard, f.seconds (3.0)) / level == Approx (std::pow (10.0f, 4.0f / 20.0f)).epsilon (0.02));
+    CHECK (heardLevel (*heard, f.seconds (1.0)) / level == Approx (1.0f).epsilon (0.02));
+
+    // Fades into and out of silence
+    REQUIRE (edit->fadeIn (0, f.seconds (1.0), ui::EditFadeShape::smooth));
+    CHECK (m.getUndoDescription() == juce::String ("Fade in 1.00 s at 0:00.0"));
+    REQUIRE (edit->fadeOut (f.seconds (9.0), f.seconds (10.0), ui::EditFadeShape::natural));
+    pieces = edit->getEditPieces();
+    CHECK (pieces.front().fadeIn == f.seconds (1.0));
+    CHECK (pieces.back().fadeOut == f.seconds (1.0));
+    CHECK (pieces.back().fadeOutShape == ui::EditFadeShape::natural);
+    heard = edit->getHeardAudio();
+    CHECK (heardLevel (*heard, f.seconds (0.02)) < level * 0.05f);
+
+    // Silence: a gap with no clicks at its edges
+    REQUIRE (edit->silenceRange (f.seconds (6.0), f.seconds (7.0)));
+    pieces = edit->getEditPieces();
+    REQUIRE (pieces.size() == 4);
+    CHECK_FALSE (pieces[2].joinedAfter);
+    CHECK (pieces[2].end == f.seconds (6.0));
+    CHECK (pieces[2].fadeOut > 0);
+    CHECK (pieces[3].start == f.seconds (7.0));
+    CHECK (pieces[3].fadeIn > 0);
+    heard = edit->getHeardAudio();
+    CHECK (heardLevel (*heard, f.seconds (6.4)) < 1.0e-4f);
+
+    // Delete closes the gap
+    REQUIRE (edit->deleteRange (f.seconds (7.5), f.seconds (8.0)));
+    CHECK (m.getUndoDescription() == juce::String ("Delete 500 ms at 0:07.5"));
+    CHECK (near (edit->getEditPieces().back().end, f.seconds (9.5), 2));
+
+    // The fade handle keeps the fade's shape
+    const auto last = (int) edit->getEditPieces().size() - 1;
+    edit->setPieceFade (last, false, f.seconds (0.5));
+    CHECK (edit->getEditPieces().back().fadeOut == f.seconds (0.5));
+    CHECK (edit->getEditPieces().back().fadeOutShape == ui::EditFadeShape::natural);
+    CHECK (m.getUndoDescription() == juce::String ("Fade out 500 ms at 0:09.0"));
+
+    // History: newest first, with the place apart from the name
+    auto history = edit->getEditHistory (40);
+    REQUIRE (history.size() >= 7);
+    CHECK (history[0].what == "Fade out 500 ms");
+    CHECK (history[0].where == "0:09.0");
+    CHECK_FALSE (history[0].undone);
+    CHECK (history[1].what == "Delete 500 ms");
+
+    // Going back three steps, then forward again
+    edit->goToHistoryEntry (3);
+    history = edit->getEditHistory (40);
+    CHECK (history[0].undone);
+    CHECK (history[2].undone);
+    CHECK_FALSE (history[3].undone);
+    CHECK (edit->getEditPieces().size() == 3);   // before the silence
+    edit->goToHistoryEntry (0);
+    CHECK_FALSE (edit->getEditHistory (40)[0].undone);
+    CHECK (edit->getEditPieces().back().fadeOut == f.seconds (0.5));
+
+    // The fade shape is kept with the session but isn't an edit
+    const auto undoName = m.getUndoDescription();
+    edit->setEditFadeShape (ui::EditFadeShape::linear);
+    CHECK (edit->getEditFadeShape() == ui::EditFadeShape::linear);
+    CHECK (m.getUndoDescription() == undoName);
+}

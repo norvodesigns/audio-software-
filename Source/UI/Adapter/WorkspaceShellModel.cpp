@@ -169,6 +169,7 @@ WorkspaceShellModel::WorkspaceShellModel (Workspace& ws)
       liveWaveform (std::make_unique<LiveWaveform> (*this))
 {
     compWaveform = std::make_unique<TakeWaveform> (*this);
+    editWaveform = std::make_unique<HeardWaveform> (*this);
 
     showError = [] (const juce::String& title, const juce::String& message)
     {
@@ -248,6 +249,8 @@ void WorkspaceShellModel::structureChanged()
     ++compVersion;
     ++pitchVersion;
     ++practiceVersion;
+    editDirty = true;
+    ++editVersion;
 }
 
 void WorkspaceShellModel::changeListenerCallback (juce::ChangeBroadcaster* source)
@@ -263,6 +266,7 @@ void WorkspaceShellModel::changeListenerCallback (juce::ChangeBroadcaster* sourc
     else if (source == &workspace.getPitch())
     {
         ++pitchVersion;      // an analysis or render started or finished
+        ++editVersion;       // a finished render changes what is heard
     }
     else if (source == &workspace.getPractice())
     {
@@ -301,6 +305,8 @@ void WorkspaceShellModel::valueTreePropertyChanged (juce::ValueTree& tree, const
     if (isUiState (tree))
         return;
 
+    ++editVersion;   // every session change can be heard, and is a step in the edit history
+
     if (tree.hasType (ids::PITCH))
     {
         ++pitchVersion;      // a source's corrections
@@ -314,6 +320,7 @@ void WorkspaceShellModel::valueTreePropertyChanged (juce::ValueTree& tree, const
     {
         lanesDirty = true;
         compDirty = true;
+        editDirty = true;
         ++compVersion;
         ++pitchVersion;
     }

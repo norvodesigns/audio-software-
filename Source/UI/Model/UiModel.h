@@ -126,6 +126,7 @@ struct ExportOptions
 class CompModel;
 class PitchModel;
 class PracticeModel;
+class EditModel;
 
 struct HealthItem
 {
@@ -220,6 +221,9 @@ public:
     // Pitch workspace (Model/PitchModel.h); nullptr where it isn't available
     virtual PitchModel* getPitchModel() { return nullptr; }
     virtual PracticeModel* getPracticeModel() { return nullptr; }
+
+    // Edit workspace (Model/EditModel.h); nullptr where it isn't available
+    virtual EditModel* getEditModel() { return nullptr; }
 
     // Mixer
     virtual int getNumStrips() const { return 0; }

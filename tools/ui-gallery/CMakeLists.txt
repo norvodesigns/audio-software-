@@ -36,6 +36,7 @@ target_sources (FermataUIGallery PRIVATE
     GalleryMain.cpp
     DemoModel.cpp
     DemoPractice.cpp
+    DemoEdit.cpp
     UITests.cpp
     ${FERMATA_UI_SOURCES})
 
@@ -45,6 +46,7 @@ target_compile_definitions (FermataUIGallery PRIVATE
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_DISPLAY_SPLASH_SCREEN=0
+    JUCE_MODAL_LOOPS_PERMITTED=1
     JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:FermataUIGallery,JUCE_PRODUCT_NAME>"
     JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:FermataUIGallery,JUCE_VERSION>")
 
@@ -52,6 +54,7 @@ target_link_libraries (FermataUIGallery
     PRIVATE
         fermata_ui_fonts
         juce::juce_gui_basics
+        juce::juce_dsp
     PUBLIC
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags)

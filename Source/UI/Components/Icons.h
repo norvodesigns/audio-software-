@@ -22,6 +22,7 @@ namespace fermata::ui::icons
     const Icon& check();
     const Icon& selectTime();
     const Icon& spectralLasso();
+    const Icon& boxSelect();      // a range of time and frequency
     const Icon& brush();
     const Icon& heal();
     const Icon& split();

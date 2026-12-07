@@ -40,7 +40,13 @@ namespace CommandIDs
         hearTake1,
         hearTake9 = hearTake1 + 8,
 
-        selectAllNotes = 0x2500   // Pitch workspace
+        selectAllNotes = 0x2500,  // Pitch workspace (notes) and Edit workspace (the whole comp)
+
+        splitAtPlayhead = 0x2601, // Edit workspace
+        deleteSelection,
+        silenceSelection,
+        fadeInSelection,
+        fadeOutSelection
     };
 }
 

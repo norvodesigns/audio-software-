@@ -100,6 +100,18 @@ namespace palette
     inline const juce::Colour thumbLine     { 0xffcfc7b8 };
     inline const juce::Colour notPlayed     { 0xff3a3d45 };
     inline const juce::Colour wrongNote     { 0xffc9a46a };   // the wrong-note ring, on the dark legend
+
+    // Edit: the spectrogram, quiet to loud (warm, so partials read like the brass accent),
+    // its ground, and the kinds of noise repair finds
+    inline const juce::Colour spectrumGroundTop    { 0xff0c0d10 };
+    inline const juce::Colour spectrumGroundBottom { 0xff16161a };
+    inline const juce::Colour spectrum[] { juce::Colour (0x00b08252), juce::Colour (0x61966c46),
+                                           juce::Colour (0x9ab08252), juce::Colour (0xd1e2bc78),
+                                           juce::Colour (0xf2f4e2be) };
+    inline const juce::Colour selectionWash  { 0x24d4b47a };   // a selected range
+    inline const juce::Colour noiseClick     { 0xffe2b85c };   // bow clicks
+    inline const juce::Colour noiseMechanical { 0xffb9aedb };  // page turns, chair creaks
+    inline const juce::Colour noiseRoom      { 0xff9fb8c9 };   // breaths, coughs, rumble
 }
 
 /** The printed page in the Practice workspace: warm paper and ink, with the intonation colours

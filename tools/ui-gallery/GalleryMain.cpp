@@ -13,6 +13,7 @@
 #include "Shell/CompPage.h"
 #include "Shell/PitchPage.h"
 #include "Shell/PracticePage.h"
+#include "Shell/EditPage.h"
 #include "Components/LevelMeter.h"
 
 namespace fermata::gallery
@@ -50,6 +51,21 @@ static int writeSnapshots (const juce::File& dir)
     DemoModel model;
     ui::MainShell shell (model);
     shell.setSize (1440, 900);
+
+    auto save = [&] (const juce::String& name)
+    {
+        const auto image = shell.createComponentSnapshot (shell.getLocalBounds(), true, 2.0f);
+        const auto file = dir.getChildFile ("fermata-" + name + ".png");
+        file.deleteFile();
+        juce::FileOutputStream out (file);
+        juce::PNGImageFormat png;
+
+        if (! out.openedOk() || ! png.writeImageToStream (image, out))
+            return false;
+
+        std::cout << "wrote " << file.getFullPathName() << std::endl;
+        return true;
+    };
 
     const char* names[] = { "practice", "record", "comp", "edit", "pitch", "mix" };
     static_assert (std::size (names) == ui::HeaderBar::numWorkspaces);
@@ -92,12 +108,30 @@ static int writeSnapshots (const juce::File& dir)
                 page->openNote (model.getDemoPractice().snapshotNote());
             }
         }
+        else if (w == ui::HeaderBar::edit)
+        {
+            // The Edit board: 4:08 to 4:18, the page turn at 4:12.6 selected for repair
+            model.park (251.0);
+            if (auto* page = shell.getEditPage())
+            {
+                page->refresh();
+                page->setVisibleRange (DemoEdit::at (248.0), DemoEdit::at (258.0));
+                page->setTool (ui::EditPage::Tool::box);
+                page->selectNoise (model.getDemoEdit().pageTurn());
+            }
+        }
         else
         {
             model.unpark();
         }
 
         shell.refreshAll();
+
+        // The spectrum is computed in the background; wait for it.
+        if (w == ui::HeaderBar::edit)
+            if (auto* page = shell.getEditPage())
+                for (int i = 0; i < 3000 && page->getSpectrogram().isComputing(); ++i)
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
 
         // Two seconds of simulated time so meters settle with realistic holds and RMS
         for (int frame = 0; frame < 120; ++frame)
@@ -108,16 +142,26 @@ static int writeSnapshots (const juce::File& dir)
 
         shell.refreshAll();
 
-        const auto image = shell.createComponentSnapshot (shell.getLocalBounds(), true, 2.0f);
-        const auto file = dir.getChildFile (juce::String ("fermata-") + names[w] + ".png");
-        file.deleteFile();
-        juce::FileOutputStream out (file);
-        juce::PNGImageFormat png;
-
-        if (! out.openedOk() || ! png.writeImageToStream (image, out))
+        if (! save (names[w]))
             return 1;
+    }
 
-        std::cout << "wrote " << file.getFullPathName() << std::endl;
+    // The Edit page with a range selected: bars 133 to 140, already 1.5 dB down
+    shell.setWorkspace (ui::HeaderBar::edit);
+    model.park (476.0);
+
+    if (auto* page = shell.getEditPage())
+    {
+        page->setTool (ui::EditPage::Tool::select);
+        page->setVisibleRange (DemoEdit::at (470.0), DemoEdit::at (492.0));
+        page->setSelection (DemoEdit::at (478.0), DemoEdit::at (484.2));
+        shell.refreshAll();
+
+        for (int i = 0; i < 3000 && page->getSpectrogram().isComputing(); ++i)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+        if (! save ("edit-range"))
+            return 1;
     }
 
     return 0;

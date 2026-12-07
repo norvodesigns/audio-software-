@@ -11,6 +11,7 @@ set (FERMATA_UI_SOURCES
     "${FERMATA_UI_DIR}/Components/Controls.cpp"
     "${FERMATA_UI_DIR}/Components/LevelMeter.cpp"
     "${FERMATA_UI_DIR}/Components/WaveformView.cpp"
+    "${FERMATA_UI_DIR}/Components/SpectrogramView.cpp"
     "${FERMATA_UI_DIR}/Components/TransportBar.cpp"
     "${FERMATA_UI_DIR}/Components/InputCard.cpp"
     "${FERMATA_UI_DIR}/Components/HeaderBar.cpp"
@@ -20,6 +21,7 @@ set (FERMATA_UI_SOURCES
     "${FERMATA_UI_DIR}/Shell/PitchPage.cpp"
     "${FERMATA_UI_DIR}/Shell/ScoreEngraving.cpp"
     "${FERMATA_UI_DIR}/Shell/PracticePage.cpp"
+    "${FERMATA_UI_DIR}/Shell/EditPage.cpp"
     "${FERMATA_UI_DIR}/Shell/ShellCommands.cpp"
     "${FERMATA_UI_DIR}/Shell/MainShell.cpp")
 

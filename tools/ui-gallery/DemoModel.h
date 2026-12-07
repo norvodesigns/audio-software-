@@ -4,6 +4,7 @@
 #include "Model/CompModel.h"
 #include "Model/PitchModel.h"
 #include "DemoPractice.h"
+#include "DemoEdit.h"
 #include "Model/AudioMath.h"
 
 /*  Synthetic session used by the gallery: a violin recording of the Bach Chaconne in progress.
@@ -162,6 +163,8 @@ public:
     DemoPitch& getDemoPitch()                          { return pitch; }
     ui::PracticeModel* getPracticeModel() override     { return &practice; }
     DemoPractice& getDemoPractice()                    { return practice; }
+    ui::EditModel* getEditModel() override             { return &edit; }
+    DemoEdit& getDemoEdit()                            { return edit; }
 
     int getNumTakeLanes() const override               { return 4; }
     ui::TakeLaneInfo getTakeLaneInfo (int) const override;
@@ -190,6 +193,7 @@ private:
     DemoComp comp;
     DemoPitch pitch;
     DemoPractice practice;
+    DemoEdit edit;
     std::array<bool, 2> armed { true, true }, monitoring { false, false };
     std::array<float, 4> gains { -2.5f, -6.0f, -9.0f, 0.0f };
     std::array<std::unique_ptr<DemoWaveform>, 4> waves;

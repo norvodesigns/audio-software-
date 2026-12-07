@@ -9,6 +9,8 @@
 #include "../Model/CompModel.h"
 #include "../Model/PitchModel.h"
 #include "../Model/PracticeModel.h"
+#include "../Model/EditModel.h"
+#include "Engine/RenderGraph.h"
 
 namespace fermata::ui
 {
@@ -38,6 +40,19 @@ namespace fermata::ui
       - Auditioning a take switches each track's audition lane directly, outside the undo
         history, and is cleared when another session is opened.
 
+    How the Edit workspace maps onto it (WorkspaceShellModelEdit.cpp):
+      - Pieces are the comp's clips in time order as heard (the topmost clip at each moment),
+        with their gains and outer fades. Like the Comp page, every edit is made on the comp
+        lane of every track, and each one is a single undo step named "what at m:ss.s".
+      - A range gain splits at the range edges (snapped to an existing join when close), with
+        a 10 ms crossfade, then changes the gain of the clips inside. Silence removes the range
+        without moving what follows; delete closes the gap with the comp's default crossfade.
+      - Joins between clips of the same source and alignment are inaudible, so the Comp page
+        does not show them as comp edits.
+      - The heard audio (spectrogram, selection levels) is the mixer's own render of a snapshot
+        of the session, so pitch and repair renders are included. The waveform is drawn from
+        the waveform cache's peaks with the same gains, fades and complements as the mixer.
+
     How the Pitch workspace maps onto it (WorkspaceShellModelPitch.cpp):
       - It shows the comp of one track (the comp track unless another is chosen): the notes of
         each source the comp uses, from that source's pitchcore analysis, placed where the
@@ -60,6 +75,7 @@ class WorkspaceShellModel : public ShellModel,
                             public CompModel,
                             public PitchModel,
                             public PracticeModel,
+                            public EditModel,
                             private juce::ChangeListener,
                             private juce::ValueTree::Listener
 {
@@ -136,6 +152,7 @@ public:
     CompModel* getComp() override { return this; }
     PitchModel* getPitchModel() override { return this; }
     PracticeModel* getPracticeModel() override { return this; }
+    EditModel* getEditModel() override { return this; }
 
     // Mixer: one strip per track, then the master
     int getNumStrips() const override;
@@ -229,6 +246,27 @@ public:
     void playPracticeTake (juce::int64 start, juce::int64 loopEnd) override;
     void endPracticePlayback() override;
 
+    // Edit (EditModel)
+    juce::uint32 getEditVersion() const override { return editVersion; }
+    double getEditSampleRate() const override { return sampleRate(); }
+    juce::int64 getEditLength() const override;
+    juce::String getEditPassageName (juce::int64 position) const override { return getPassageName (position); }
+    const WaveformSource* getEditWaveform() const override;
+    std::shared_ptr<const HeardAudio> getHeardAudio() const override;
+    std::vector<EditPiece> getEditPieces() const override;
+    bool splitAt (juce::int64) override;
+    bool deleteRange (juce::int64, juce::int64) override;
+    bool silenceRange (juce::int64, juce::int64) override;
+    bool fadeIn (juce::int64, juce::int64, EditFadeShape) override;
+    bool fadeOut (juce::int64, juce::int64, EditFadeShape) override;
+    bool changeGain (juce::int64, juce::int64, float) override;
+    std::optional<float> getRangeGain (juce::int64, juce::int64) const override;
+    void setPieceFade (int, bool, juce::int64) override;
+    EditFadeShape getEditFadeShape() const override;
+    void setEditFadeShape (EditFadeShape) override;
+    std::vector<EditHistoryEntry> getEditHistory (int) const override;
+    void goToHistoryEntry (int) override;
+
     /** Shows an engine error to the user. Replaceable for tests. */
     std::function<void (const juce::String& title, const juce::String& message)> showError;
 
@@ -272,6 +310,7 @@ public:
 private:
     class TakeWaveform;
     class LiveWaveform;
+    class HeardWaveform;
 
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void valueTreePropertyChanged (juce::ValueTree&, const juce::Identifier&) override;
@@ -331,6 +370,22 @@ private:
     juce::ValueTree pitchSettingsNode (bool create) const;
     bool isPitchSettingsNode (const juce::ValueTree&) const;
 
+    // Edit
+    /** Where two pieces of a track's comp meet: the crossfade between them (start == end for
+        a butt join) and its centre, where the Edit page shows the join. */
+    struct EditJoin
+    {
+        SampleTime start = 0, end = 0, centre = 0;
+    };
+
+    void ensureEdit() const;
+    std::vector<EditJoin> joinsOf (const std::vector<ClipData>& compClips) const;
+    SampleTime snapToJoin (SampleTime) const;
+    bool ensureJoinAt (Uid track, SampleTime);
+    juce::String placeText (SampleTime) const;
+    juce::String lengthText (SampleTime) const;
+    void nameStep (const juce::String&);
+
     // Practice
     struct PracticeTake
     {
@@ -376,6 +431,15 @@ private:
     std::shared_ptr<Job> practiceJob;
     std::map<Uid, juce::String> practiceErrors;
     std::shared_ptr<int> lifetime = std::make_shared<int> (0);   // callbacks check it is still here
+
+    mutable bool editDirty = true;
+    juce::uint32 editVersion = 1;
+    mutable std::vector<EditPiece> editPieces;
+    mutable std::vector<EditJoin> editJoins;   // on the comp track
+    std::unique_ptr<HeardWaveform> editWaveform;
+    mutable TrackRuntimeRegistry heardRuntimes;   // the heard-audio snapshots' own; never the live meters
+    mutable std::shared_ptr<const HeardAudio> heardAudio;
+    mutable juce::uint32 heardAudioVersion = 0;
 
     std::unique_ptr<EditOps::Gesture> gesture;
     EditOps* gestureOps = nullptr;

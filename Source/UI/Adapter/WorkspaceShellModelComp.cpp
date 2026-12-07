@@ -180,6 +180,7 @@ void WorkspaceShellModel::ensureComp() const
     // Edits: where two pieces meet. The upper clip's fade over the lower one is the crossfade,
     // and the edit sits at its centre.
     std::vector<SampleTime> segStart, segEnd;
+    std::vector<bool> continuesNext (pieces.size(), false);
     for (const auto& p : pieces)
     {
         segStart.push_back (p.start);
@@ -196,6 +197,15 @@ void WorkspaceShellModel::ensureComp() const
 
         const auto& cp = clips[p.clip];
         const auto& cq = clips[q.clip];
+
+        // The same audio continuing (a split, or a gain change made on the Edit page): one
+        // segment, not an edit between takes.
+        if (cp.source == cq.source && cp.start - cp.offset == cq.start - cq.offset)
+        {
+            continuesNext[k] = true;
+            continue;
+        }
+
         EditSlot slot;
 
         if (q.clip > p.clip)
@@ -242,7 +252,10 @@ void WorkspaceShellModel::ensureComp() const
                 break;
             }
 
-        compSegments.push_back ({ segStart[k], segEnd[k], c.take, clipLabel (c), shift });
+        if (k > 0 && continuesNext[k - 1] && ! compSegments.empty())
+            compSegments.back().end = segEnd[k];
+        else
+            compSegments.push_back ({ segStart[k], segEnd[k], c.take, clipLabel (c), shift });
     }
 }
 

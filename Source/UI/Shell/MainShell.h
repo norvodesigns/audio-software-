@@ -11,6 +11,7 @@ namespace fermata::ui
 class CompPage;
 class PitchPage;
 class PracticePage;
+class EditPage;
 
 /** The whole window: header with workspace switcher, and one page per workspace.
 
@@ -35,6 +36,7 @@ public:
     CompPage* getCompPage() const;
     PitchPage* getPitchPage() const;
     PracticePage* getPracticePage() const;
+    EditPage* getEditPage() const;
 
     void paint (juce::Graphics&) override;
     void resized() override;

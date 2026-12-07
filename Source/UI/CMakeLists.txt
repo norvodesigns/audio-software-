@@ -18,6 +18,7 @@ set (FERMATA_UI_ADAPTER_SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/Adapter/WorkspaceShellModelComp.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/Adapter/WorkspaceShellModelPitch.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/Adapter/WorkspaceShellModelPractice.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/Adapter/WorkspaceShellModelEdit.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/MainComponentFactory.cpp")
 
 foreach (adapterSource IN LISTS FERMATA_UI_ADAPTER_SOURCES)
