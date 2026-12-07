@@ -1,6 +1,7 @@
 #include "MainShell.h"
 #include "RecordPage.h"
 #include "MixPage.h"
+#include "CompPage.h"
 #include "PlaceholderPage.h"
 
 namespace fermata::ui
@@ -15,8 +16,7 @@ MainShell::MainShell (ShellModel& m) : model (m)
     setTitle ("Fermata");
 
     pages[HeaderBar::record] = std::make_unique<RecordPage> (model);
-    pages[HeaderBar::comp]   = std::make_unique<PlaceholderPage> ("Comp takes",
-        "Swipe across takes to build the performance you will hear, with a crossfade you can audition at every edit and source-to-destination editing for the classical workflow.");
+    pages[HeaderBar::comp]   = std::make_unique<CompPage> (model);
     pages[HeaderBar::edit]   = std::make_unique<PlaceholderPage> ("Edit and repair",
         "Waveform and spectrum together. Page turns, bow clicks and chair creaks are found for you and healed in place, and nothing you do is destructive.");
     pages[HeaderBar::pitch]  = std::make_unique<PlaceholderPage> ("Pitch and intonation",
@@ -94,6 +94,14 @@ void MainShell::refreshAll()
 
     if (auto* mix = dynamic_cast<MixPage*> (pages[HeaderBar::mix].get()))
         mix->refresh();
+
+    if (auto* comp = getCompPage())
+        comp->refresh();
+}
+
+CompPage* MainShell::getCompPage() const
+{
+    return dynamic_cast<CompPage*> (pages[HeaderBar::comp].get());
 }
 
 void MainShell::paint (juce::Graphics& g)

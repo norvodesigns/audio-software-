@@ -47,9 +47,24 @@ namespace
         /** Adds a take the way the recorder does: a source, a clip on a take lane and one on the comp lane. */
         void addTake (Uid track, double startSeconds, double lengthSeconds, int lane = 1)
         {
+            addTakeOn ({ track }, startSeconds, lengthSeconds, lane);
+        }
+
+        /** Records one take on several tracks at once (a multi-mic setup). Returns the take number. */
+        int addTakeOn (std::initializer_list<Uid> trackList, double startSeconds, double lengthSeconds, int lane = 1)
+        {
             const auto take = session().allocateTakeNumber();
+
+            for (auto track : trackList)
+                addTakeClips (track, take, startSeconds, lengthSeconds, lane);
+
+            return take;
+        }
+
+        void addTakeClips (Uid track, int take, double startSeconds, double lengthSeconds, int lane)
+        {
             SourceData src;
-            src.file = "Audio/take" + juce::String (take) + ".wav";
+            src.file = "Audio/take" + juce::String (take) + "-" + juce::String (track) + ".wav";
             src.numChannels = 1;
             src.length = seconds (lengthSeconds);
             src.sampleRate = rate();
@@ -550,4 +565,230 @@ TEST_CASE ("Export renders the session with the chosen format", "[ui][adapter]")
     CHECK (reader->sampleRate == Approx (44100.0));
     CHECK (reader->bitsPerSample == 16);
     CHECK (reader->lengthInSamples == Approx (44100).margin (64));
+}
+
+//==============================================================================
+// Comp workspace
+
+namespace
+{
+    bool near (SampleTime a, SampleTime b, SampleTime tolerance = 2) { return std::abs (a - b) <= tolerance; }
+}
+
+TEST_CASE ("The comp shows the topmost take at each moment, with an edit where takes meet", "[ui][adapter][comp]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    auto& comp = *m.getComp();
+    const auto violin = f.ops().addTrack ("Violin", 1, 0);
+
+    CHECK (comp.getNumCompTakes() == 0);
+    CHECK (comp.getCompSegments().empty());
+
+    f.addTake (violin, 0.0, 60.0);       // take 1
+    f.addTake (violin, 0.0, 60.0, 2);    // take 2, now on top of the comp
+
+    REQUIRE (comp.getNumCompTakes() == 2);
+    CHECK (comp.getCompTake (0).take == 1);   // oldest first
+    CHECK (comp.getCompTake (1).title == "Take 2");
+    CHECK (comp.getCompTake (1).end == f.seconds (60.0));
+    CHECK (comp.getCompTakeWaveform (0) != nullptr);
+
+    auto segments = comp.getCompSegments();
+    REQUIRE (segments.size() == 1);
+    CHECK (segments[0].take == 2);
+    CHECK (comp.getCompEdits().empty());
+
+    // Swipe bars from take 1 into the comp: two edits, centred on the swipe's ends.
+    const auto version = comp.getCompVersion();
+    comp.setDefaultCrossfade (20.0, ui::CompFadeShape::equalPower);
+    comp.useTake (1, f.seconds (20.0), f.seconds (30.0));
+    CHECK (comp.getCompVersion() != version);
+    CHECK (m.getUndoDescription() == "Comp Take 1");
+
+    segments = comp.getCompSegments();
+    REQUIRE (segments.size() == 3);
+    CHECK (segments[0].take == 2);
+    CHECK (segments[1].take == 1);
+    CHECK (segments[1].label == "Take 1");
+    CHECK (segments[2].take == 2);
+    CHECK (near (segments[1].start, f.seconds (20.0)));
+    CHECK (near (segments[1].end, f.seconds (30.0)));
+
+    const auto edits = comp.getCompEdits();
+    REQUIRE (edits.size() == 2);
+    CHECK (near (edits[0].position, f.seconds (20.0)));
+    CHECK (near (edits[0].fadeLength, f.seconds (0.020)));
+    CHECK (edits[0].fromTake == 2);
+    CHECK (edits[0].toTake == 1);
+    CHECK (edits[0].shape == ui::CompFadeShape::equalPower);
+    CHECK (edits[1].fromLabel == "Take 1");
+    CHECK (edits[1].toLabel == "Take 2");
+
+    // The comp's waveform reads the pieces you hear.
+    const auto* wave = comp.getCompWaveform();
+    REQUIRE (wave != nullptr);
+
+    m.undo();
+    CHECK (comp.getCompSegments().size() == 1);
+}
+
+TEST_CASE ("Crossfade length and shape change around the edit, on every track", "[ui][adapter][comp]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    auto& comp = *m.getComp();
+    const auto close = f.ops().addTrack ("Close", 1, 0);
+    const auto room = f.ops().addTrack ("Room", 2, 1);
+
+    f.addTakeOn ({ close, room }, 0.0, 60.0);
+    f.addTakeOn ({ close, room }, 0.0, 60.0, 2);
+    comp.setDefaultCrossfade (20.0, ui::CompFadeShape::equalPower);
+    comp.useTake (1, f.seconds (20.0), f.seconds (30.0));
+    REQUIRE (comp.getCompEdits().size() == 2);
+
+    comp.setEditFade (0, f.seconds (0.100), ui::CompFadeShape::sCurve);
+
+    auto edits = comp.getCompEdits();
+    REQUIRE (edits.size() == 2);
+    CHECK (near (edits[0].position, f.seconds (20.0)));
+    CHECK (near (edits[0].fadeLength, f.seconds (0.100)));
+    CHECK (edits[0].shape == ui::CompFadeShape::sCurve);
+    CHECK (near (edits[1].fadeLength, f.seconds (0.020)));   // the other edit is untouched
+    CHECK (m.getUndoDescription() == "Crossfade");
+
+    // The room mic got the same crossfade.
+    int roomFades = 0;
+    for (const auto& c : f.session().getClips (room, compLane))
+        if (c.take == 1 && near (c.fadeIn, f.seconds (0.100)) && c.fadeInCurve == FadeCurve::sCurve)
+            ++roomFades;
+    CHECK (roomFades == 1);
+
+    // Longer than the takes allow: limited, still centred.
+    comp.setEditFade (0, f.seconds (100.0), ui::CompFadeShape::linear);
+    edits = comp.getCompEdits();
+    REQUIRE (edits.size() == 2);
+    CHECK (near (edits[0].position, f.seconds (20.0)));
+    CHECK (edits[0].fadeLength < f.seconds (20.0));
+
+    // A slider drag is one undo step.
+    m.undo();
+    m.undo();
+    CHECK (near (comp.getCompEdits()[0].fadeLength, f.seconds (0.020)));
+}
+
+TEST_CASE ("Sliding an edit keeps both takes' audio in place", "[ui][adapter][comp]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    auto& comp = *m.getComp();
+    const auto violin = f.ops().addTrack ("Violin", 1, 0);
+
+    f.addTake (violin, 0.0, 60.0);
+    f.addTake (violin, 0.0, 60.0, 2);
+    comp.useTake (1, f.seconds (20.0), f.seconds (30.0));
+
+    auto audioOrigin = [&] (int take)
+    {
+        for (const auto& c : f.session().getClips (violin, compLane))
+            if (c.take == take && c.start > 0)
+                return c.start - c.offset;
+        return (SampleTime) -1;
+    };
+
+    const auto before = audioOrigin (1);
+    REQUIRE (comp.slideEdit (0, f.seconds (0.5)));
+    CHECK (near (comp.getCompEdits()[0].position, f.seconds (20.5)));
+    CHECK (audioOrigin (1) == before);
+    CHECK (m.getUndoDescription() == "Slide Edit");
+
+    // Can't pass the next edit.
+    comp.slideEdit (0, f.seconds (30.0));
+    const auto edits = comp.getCompEdits();
+    REQUIRE (edits.size() == 2);
+    CHECK (edits[0].position < edits[1].position - edits[1].fadeLength / 2);
+
+    m.undo();
+    m.undo();
+    CHECK (near (comp.getCompEdits()[0].position, f.seconds (20.0)));
+
+    // The end of a swiped stretch, where the swiped take fades out over the comp beneath it
+    comp.setEditFade (1, f.seconds (0.123), ui::CompFadeShape::sCurve);
+    const auto end = comp.getCompEdits()[1].position;
+    CHECK (near (end, f.seconds (30.0)));
+    REQUIRE (comp.slideEdit (1, f.seconds (0.001)));
+    CHECK (near (comp.getCompEdits()[1].position, end + f.seconds (0.001)));
+    CHECK (near (comp.getCompEdits()[1].fadeLength, f.seconds (0.123)));
+    REQUIRE (comp.slideEdit (1, -f.seconds (0.5)));
+    CHECK (near (comp.getCompEdits()[1].position, end + f.seconds (0.001) - f.seconds (0.5)));
+}
+
+TEST_CASE ("Auditioning a take plays its lane without an undo step", "[ui][adapter][comp]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    auto& comp = *m.getComp();
+    const auto violin = f.ops().addTrack ("Violin", 1, 0);
+
+    f.addTake (violin, 0.0, 60.0);
+    f.addTake (violin, 0.0, 60.0, 2);
+    const auto undoName = m.getUndoDescription();
+
+    comp.auditionTake (1);
+    CHECK (comp.getAuditionedTake() == 1);
+    CHECK (TrackData::fromTree (f.session().findTrack (violin)).auditionLane == 1);
+    CHECK (m.getUndoDescription() == undoName);
+
+    // Using a take returns to the comp, so the change is heard.
+    comp.useTake (1, f.seconds (10.0), f.seconds (12.0));
+    CHECK (comp.getAuditionedTake() == 0);
+    CHECK (TrackData::fromTree (f.session().findTrack (violin)).auditionLane == -1);
+
+    comp.auditionTake (2);
+    CHECK (TrackData::fromTree (f.session().findTrack (violin)).auditionLane == 2);
+    comp.auditionTake (0);
+    CHECK (TrackData::fromTree (f.session().findTrack (violin)).auditionLane == -1);
+}
+
+TEST_CASE ("Source to destination edits place a range of a take on the comp", "[ui][adapter][comp]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    auto& comp = *m.getComp();
+    const auto violin = f.ops().addTrack ("Violin", 1, 0);
+
+    f.addTake (violin, 0.0, 60.0);
+    f.addTake (violin, 0.0, 60.0, 2);
+
+    // Replace needs a destination range.
+    comp.setSourceDest ({ 1, f.seconds (10.0), f.seconds (12.0), f.seconds (40.0), -1 });
+    CHECK (comp.getSourceDest().sourceTake == 1);
+    CHECK (comp.getSourceDest().destIn == f.seconds (40.0));
+    CHECK_FALSE (comp.performSourceDestEdit (ui::CompEditMode::replace));
+
+    REQUIRE (comp.performSourceDestEdit (ui::CompEditMode::overwrite));
+    CHECK (m.getUndoDescription() == "Overwrite Edit");
+
+    bool found = false;
+    for (const auto& s : comp.getCompSegments())
+        if (s.take == 1 && near (s.start, f.seconds (40.0)) && near (s.end, f.seconds (42.0)))
+        {
+            found = true;
+            CHECK (near (s.sourceShift, f.seconds (30.0)));   // the audio came from 10 s into take 1
+        }
+    CHECK (found);
+}
+
+TEST_CASE ("The crossfade for new edits is kept with the session", "[ui][adapter][comp]")
+{
+    Fixture f;
+    auto& comp = *f.model->getComp();
+
+    CHECK (comp.getDefaultCrossfadeMs() == Approx (20.0));
+    CHECK (comp.getDefaultFadeShape() == ui::CompFadeShape::equalPower);
+
+    comp.setDefaultCrossfade (35.0, ui::CompFadeShape::linear);
+    CHECK (comp.getDefaultCrossfadeMs() == Approx (35.0));
+    CHECK (comp.getDefaultFadeShape() == ui::CompFadeShape::linear);
+    CHECK_FALSE (f.model->canUndo());
 }

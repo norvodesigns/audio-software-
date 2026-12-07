@@ -10,6 +10,7 @@
 
 #include "DemoModel.h"
 #include "Shell/MainShell.h"
+#include "Shell/CompPage.h"
 #include "Components/LevelMeter.h"
 
 namespace fermata::gallery
@@ -53,6 +54,24 @@ static int writeSnapshots (const juce::File& dir)
     for (int w = 0; w < 5; ++w)
     {
         shell.setWorkspace (w);
+
+        // The Comp board: the arpeggio passage, stopped, with the edit at bar 96 selected
+        if (w == ui::HeaderBar::comp)
+        {
+            model.park (104.2);
+            if (auto* page = shell.getCompPage())
+            {
+                page->setVisibleRange (DemoComp::bar (89) - 48000, DemoComp::bar (121) + 48000);
+                page->auditionRow (0);
+                page->refresh();
+                page->selectEdit (1);
+            }
+        }
+        else
+        {
+            model.unpark();
+        }
+
         shell.refreshAll();
 
         // Two seconds of simulated time so meters settle with realistic holds and RMS

@@ -8,6 +8,8 @@
 namespace fermata::ui
 {
 
+class CompPage;
+
 /** The whole window: header with workspace switcher, and one page per workspace.
 
     Commands (menus and keys) live in ShellCommands: Space play/stop, R record, Home go to
@@ -28,6 +30,7 @@ public:
     void refreshAll();
 
     ShellCommands& getCommands() noexcept { return *commands; }
+    CompPage* getCompPage() const;
 
     void paint (juce::Graphics&) override;
     void resized() override;

@@ -1,5 +1,6 @@
 #include "RecordPage.h"
 #include "InputMenus.h"
+#include "MainShell.h"
 
 namespace fermata::ui
 {
@@ -19,7 +20,11 @@ namespace
 class RecordPage::TakesPanel : public juce::Component
 {
 public:
-    explicit TakesPanel (ShellModel& m) : model (m) {}
+    explicit TakesPanel (ShellModel& m) : model (m)
+    {
+        // Clicks here keep the keyboard with the shell, so Space and R always work.
+        setMouseClickGrabsKeyboardFocus (false);
+    }
 
     void refresh()
     {
@@ -157,7 +162,13 @@ public:
     }
 
     // Click or drag on the ruler or a lane to move the playhead.
-    void mouseDown (const juce::MouseEvent& e) override { seek (e); }
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (auto* shell = findParentComponentOfClass<MainShell>())
+            shell->grabKeyboardFocus();
+
+        seek (e);
+    }
     void mouseDrag (const juce::MouseEvent& e) override { seek (e); }
 
     void mouseMove (const juce::MouseEvent& e) override

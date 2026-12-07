@@ -1,5 +1,6 @@
 #include "ShellCommands.h"
 #include "MainShell.h"
+#include "CompPage.h"
 #include "InputMenus.h"
 #include "../Model/AudioMath.h"
 
@@ -42,6 +43,9 @@ void ShellCommands::getAllCommands (juce::Array<juce::CommandID>& ids)
                     CommandIDs::undo, CommandIDs::redo, CommandIDs::addMarker,
                     CommandIDs::playStop, CommandIDs::record, CommandIDs::goToStart, CommandIDs::toggleLoop,
                     CommandIDs::showRecord, CommandIDs::showComp, CommandIDs::showEdit, CommandIDs::showPitch, CommandIDs::showMix });
+
+    for (int id = CommandIDs::hearComp; id <= CommandIDs::hearTake9; ++id)
+        ids.add (id);
 }
 
 void ShellCommands::getCommandInfo (juce::CommandID id, juce::ApplicationCommandInfo& info)
@@ -149,6 +153,18 @@ void ShellCommands::getCommandInfo (juce::CommandID id, juce::ApplicationCommand
         }
 
         default:
+            if (id >= CommandIDs::hearComp && id <= CommandIDs::hearTake9)
+            {
+                const auto row = (int) (id - CommandIDs::hearComp);
+                info.setInfo (row == 0 ? juce::String ("Hear the Comp") : "Hear Take in Row " + juce::String (row),
+                              row == 0 ? juce::String ("Plays the comp again after listening to a take")
+                                       : "Plays the take in that row of the Comp workspace instead of the comp",
+                              "Comp", 0);
+                info.addDefaultKeypress ('0' + row, 0);
+
+                if (row == 0)
+                    info.addDefaultKeypress (juce::KeyPress::escapeKey, 0);
+            }
             break;
     }
 }
@@ -184,6 +200,11 @@ bool ShellCommands::perform (const InvocationInfo& info)
 
         case CommandIDs::playStop:
         {
+            // On the Comp page, Space listens across the selected edit.
+            if (shell.getWorkspace() == HeaderBar::comp)
+                if (auto* comp = shell.getCompPage(); comp != nullptr && comp->handlePlayStop())
+                    break;
+
             const auto t = model.getTransportState();
             transport (t.playing || t.recording ? TransportCommand::stop : TransportCommand::play);
             break;
@@ -202,6 +223,14 @@ bool ShellCommands::perform (const InvocationInfo& info)
             break;
 
         default:
+            if (info.commandID >= CommandIDs::hearComp && info.commandID <= CommandIDs::hearTake9)
+            {
+                // Number keys only mean something on the Comp page; elsewhere they do nothing.
+                if (shell.getWorkspace() == HeaderBar::comp)
+                    if (auto* comp = shell.getCompPage())
+                        comp->auditionRow ((int) (info.commandID - CommandIDs::hearComp));
+                break;
+            }
             return false;
     }
 
@@ -293,6 +322,8 @@ juce::PopupMenu ShellCommands::transportMenu()
     m.addCommandItem (&manager, CommandIDs::record);
     m.addCommandItem (&manager, CommandIDs::goToStart);
     m.addCommandItem (&manager, CommandIDs::toggleLoop);
+    m.addSeparator();
+    m.addCommandItem (&manager, CommandIDs::hearComp);
     return m;
 }
 

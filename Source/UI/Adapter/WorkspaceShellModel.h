@@ -6,7 +6,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "Engine/Workspace.h"
-#include "../Model/UiModel.h"
+#include "../Model/CompModel.h"
 
 namespace fermata::ui
 {
@@ -28,9 +28,18 @@ namespace fermata::ui
         has that take, on a shared timeline. A take being recorded is drawn live.
       - Take notes and verdicts live in the session's UI state (saved, not undoable).
 
+    How the Comp workspace maps onto it (WorkspaceShellModelComp.cpp):
+      - The comp is the comp lane (lane 0) of the first track that has one; every comp change
+        is made on all tracks alike, so a multi-mic recording stays in step.
+      - Segments are what you hear: the topmost clip at each moment. Edits sit at the centre of
+        the crossfade between two segments; the fade belongs to whichever clip is on top.
+      - Auditioning a take switches each track's audition lane directly, outside the undo
+        history, and is cleared when another session is opened.
+
     Message thread only.
 */
 class WorkspaceShellModel : public ShellModel,
+                            public CompModel,
                             private juce::ChangeListener,
                             private juce::ValueTree::Listener
 {
@@ -90,6 +99,7 @@ public:
     const WaveformSource* getTakeWaveform (int) const override;
     double getPlayheadFraction() const override;
     void setPlayheadFraction (double) override;
+    void setPlayheadPosition (juce::int64) override;
     void selectTakeLane (int) override;
     void addMarkerAtPlayhead() override;
     double getTimelineLengthSeconds() const override;
@@ -102,6 +112,8 @@ public:
     int getRetroCaptureSeconds() const override { return 0; }   // the engine has no rolling buffer yet
 
     std::vector<HealthItem> getSessionHealth() const override;
+
+    CompModel* getComp() override { return this; }
 
     // Mixer: one strip per track, then the master
     int getNumStrips() const override;
@@ -119,6 +131,29 @@ public:
     bool isExporting() const override;
     float getExportProgress() const override;
     void exportMix (const ExportOptions&, std::function<void (juce::Result, juce::String)> done) override;
+
+    // Comp (CompModel)
+    juce::uint32 getCompVersion() const override;
+    double getCompSampleRate() const override { return sampleRate(); }
+    juce::int64 getCompLength() const override;
+    juce::String getPassageName (juce::int64 position) const override;
+    int getNumCompTakes() const override;
+    CompTakeInfo getCompTake (int) const override;
+    const WaveformSource* getCompTakeWaveform (int) const override;
+    std::vector<CompSegment> getCompSegments() const override;
+    const WaveformSource* getCompWaveform() const override;
+    std::vector<CompEdit> getCompEdits() const override;
+    void useTake (int take, juce::int64 start, juce::int64 end) override;
+    void auditionTake (int take) override;
+    int getAuditionedTake() const override { return auditionedTake; }
+    void setEditFade (int edit, juce::int64 length, CompFadeShape) override;
+    bool slideEdit (int edit, juce::int64 delta) override;
+    double getDefaultCrossfadeMs() const override;
+    CompFadeShape getDefaultFadeShape() const override;
+    void setDefaultCrossfade (double ms, CompFadeShape) override;
+    CompSourceDest getSourceDest() const override;
+    void setSourceDest (const CompSourceDest&) override;
+    bool performSourceDestEdit (CompEditMode) override;
 
     /** Shows an engine error to the user. Replaceable for tests. */
     std::function<void (const juce::String& title, const juce::String& message)> showError;
@@ -141,8 +176,18 @@ public:
         std::vector<ClipData> clips;   // that take's clips on the track's take lanes
     };
 
+    /** One join in the comp, with the clips that make it (on the comp's reference track). */
+    struct EditSlot
+    {
+        CompEdit edit;
+        ClipData top, under;      // `top` owns the fade; `under` continues beneath it
+        bool topFadesIn = true;   // true: `top` is the later segment and fades in over `under`
+    };
+
     /** Exposed for tests. */
     std::vector<InputSlot> getInputSlots() const;
+    const std::vector<EditSlot>& getEditSlots() const;
+    Uid getCompTrack() const;
     const std::vector<LaneSlot>& getLaneSlots() const;
     juce::int64 getTimelineLengthSamples() const;
 
@@ -181,6 +226,21 @@ private:
 
     void ensureLanes() const;
 
+    // Comp
+    struct TakeSlot
+    {
+        int take = 0;
+        Uid track = 0;
+        std::vector<ClipData> clips;
+        SampleTime start = 0, end = 0;
+    };
+
+    void ensureComp() const;
+    juce::String takeDetail (int take) const;
+    juce::ValueTree compSettings (bool create) const;
+    SampleTime msToSamples (double ms) const;
+    void clearAudition();
+
     Workspace& workspace;
     juce::ValueTree attachedState;
     juce::uint32 structureVersion = 1;
@@ -193,6 +253,15 @@ private:
     std::unique_ptr<LiveWaveform> liveWaveform;
 
     std::shared_ptr<Job> exportJob;
+
+    mutable bool compDirty = true;
+    juce::uint32 compVersion = 1;
+    mutable std::vector<TakeSlot> compTakes;
+    mutable std::vector<CompSegment> compSegments;
+    mutable std::vector<EditSlot> compEdits;
+    mutable Uid compTrack = 0;
+    std::unique_ptr<TakeWaveform> compWaveform;
+    int auditionedTake = 0;
 
     std::unique_ptr<EditOps::Gesture> gesture;
     EditOps* gestureOps = nullptr;

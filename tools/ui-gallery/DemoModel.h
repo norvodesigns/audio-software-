@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Model/UiModel.h"
+#include "Model/CompModel.h"
 #include "Model/AudioMath.h"
 
 /*  Synthetic session used by the gallery: a violin recording of the Bach Chaconne in progress.
@@ -26,6 +27,57 @@ private:
     double rate;
 };
 
+/** The comp of "Arpeggios, bars 89 to 120": five takes, the comp swiped together from them. */
+class DemoComp : public ui::CompModel
+{
+public:
+    DemoComp();
+
+    static constexpr double rate = 96000.0;
+    static juce::int64 bar (double b);   // timeline position of a bar line
+
+    juce::uint32 getCompVersion() const override       { return version; }
+    double getCompSampleRate() const override          { return rate; }
+    juce::int64 getCompLength() const override         { return (juce::int64) (245.0 * rate); }
+    juce::String getPassageName (juce::int64 position) const override;
+
+    int getNumCompTakes() const override               { return (int) takes.size(); }
+    ui::CompTakeInfo getCompTake (int i) const override { return takes[(size_t) i]; }
+    const ui::WaveformSource* getCompTakeWaveform (int i) const override { return takeWaves[(size_t) i].get(); }
+
+    std::vector<ui::CompSegment> getCompSegments() const override { return segments; }
+    const ui::WaveformSource* getCompWaveform() const override    { return compWave.get(); }
+    std::vector<ui::CompEdit> getCompEdits() const override       { return edits; }
+
+    void useTake (int take, juce::int64 start, juce::int64 end) override;
+    void auditionTake (int take) override              { auditioned = take; }
+    int getAuditionedTake() const override             { return auditioned; }
+    void setEditFade (int edit, juce::int64 length, ui::CompFadeShape) override;
+    bool slideEdit (int edit, juce::int64 delta) override;
+    double getDefaultCrossfadeMs() const override      { return defaultMs; }
+    ui::CompFadeShape getDefaultFadeShape() const override { return defaultShape; }
+    void setDefaultCrossfade (double ms, ui::CompFadeShape s) override { defaultMs = ms; defaultShape = s; }
+    ui::CompSourceDest getSourceDest() const override  { return points; }
+    void setSourceDest (const ui::CompSourceDest& p) override { points = p; ++version; }
+    bool performSourceDestEdit (ui::CompEditMode) override;
+
+private:
+    class CompWaveform;
+
+    void rebuildEdits();
+
+    std::vector<ui::CompTakeInfo> takes;
+    std::vector<std::unique_ptr<ui::WaveformSource>> takeWaves;
+    std::vector<ui::CompSegment> segments;
+    std::vector<ui::CompEdit> edits;
+    std::unique_ptr<ui::WaveformSource> compWave;
+    ui::CompSourceDest points;
+    juce::uint32 version = 1;
+    int auditioned = 0;
+    double defaultMs = 20.0;
+    ui::CompFadeShape defaultShape = ui::CompFadeShape::equalPower;
+};
+
 class DemoModel : public ui::ShellModel
 {
 public:
@@ -48,6 +100,13 @@ public:
 
     ui::TransportState getTransportState() const override;
     void perform (ui::TransportCommand) override;
+    void setPlayheadPosition (juce::int64 samples) override { parked = (double) samples / 96000.0; }
+
+    /** Stops the simulated recording with the playhead at `seconds` (for the Comp snapshot), and back. */
+    void park (double seconds)   { savedRecording = recording; recording = false; parked = seconds; }
+    void unpark()                { recording = savedRecording; }
+
+    ui::CompModel* getComp() override                  { return &comp; }
 
     int getNumTakeLanes() const override               { return 4; }
     ui::TakeLaneInfo getTakeLaneInfo (int) const override;
@@ -71,7 +130,9 @@ public:
 
 private:
     double time = 0.0, recordStart = 0.0;
-    bool recording = true, playing = false, looping = false;
+    bool recording = true, playing = false, looping = false, savedRecording = true;
+    double parked = 147.418;
+    DemoComp comp;
     std::array<bool, 2> armed { true, true }, monitoring { false, false };
     std::array<float, 4> gains { -2.5f, -6.0f, -9.0f, 0.0f };
     std::array<std::unique_ptr<DemoWaveform>, 4> waves;

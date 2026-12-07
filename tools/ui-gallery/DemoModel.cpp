@@ -145,7 +145,7 @@ ui::TransportState DemoModel::getTransportState() const
     t.armed = armed[0] || armed[1];
     t.sampleRate = 96000.0;
     t.currentTakeNumber = 14;
-    const auto elapsed = recording ? time - recordStart : 147.418;
+    const auto elapsed = recording ? time - recordStart : parked;
     t.positionSamples = (juce::int64) (elapsed * t.sampleRate);
     const auto bar = 1 + (int) (elapsed / 2.44);
     t.positionDetail = "Bar " + juce::String (bar) + dot + "since record " + juce::String ((int) elapsed / 60) + ":" + juce::String ((int) elapsed % 60).paddedLeft ('0', 2);
@@ -236,6 +236,220 @@ ui::LoudnessReading DemoModel::getLoudness() const
     l.correlation = 0.62f;
     l.shortTermHistory = loudnessHistory;
     return l;
+}
+
+//==============================================================================
+namespace
+{
+    /** A take that starts part-way into the session: silence before it. */
+    class OffsetWaveform : public ui::WaveformSource
+    {
+    public:
+        OffsetWaveform (juce::uint32 seed, double startSeconds, double seconds, double sessionSeconds)
+            : wave (seed, seconds), start ((juce::int64) (startSeconds * DemoComp::rate)),
+              length ((juce::int64) (sessionSeconds * DemoComp::rate)) {}
+
+        juce::int64 getLengthInSamples() const override { return length; }
+        double getSampleRate() const override           { return DemoComp::rate; }
+        int getNumChannels() const override             { return 1; }
+
+        void getBins (int channel, juce::int64 from, int numBins, double samplesPerBin, std::vector<Bin>& out) const override
+        {
+            out.assign ((size_t) juce::jmax (0, numBins), {});
+            const auto first = juce::jlimit (0, numBins, (int) std::ceil ((double) (start - from) / samplesPerBin));
+            const auto last = juce::jlimit (0, numBins, (int) std::floor ((double) (start + wave.getLengthInSamples() - from) / samplesPerBin));
+
+            if (last <= first)
+                return;
+
+            std::vector<Bin> part;
+            wave.getBins (channel, from + (juce::int64) (first * samplesPerBin) - start, last - first, samplesPerBin, part);
+            std::copy (part.begin(), part.end(), out.begin() + first);
+        }
+
+    private:
+        DemoWaveform wave;
+        juce::int64 start, length;
+    };
+
+    const juce::String passageName ("Arpeggios, bars 89 to 120");
+}
+
+/** What the comp sounds like: each segment read from its take. */
+class DemoComp::CompWaveform : public ui::WaveformSource
+{
+public:
+    explicit CompWaveform (const DemoComp& c) : comp (c) {}
+
+    juce::int64 getLengthInSamples() const override { return comp.getCompLength(); }
+    double getSampleRate() const override           { return rate; }
+    int getNumChannels() const override             { return 1; }
+    juce::uint32 getVersion() const override        { return comp.version; }
+
+    void getBins (int channel, juce::int64 from, int numBins, double samplesPerBin, std::vector<Bin>& out) const override
+    {
+        out.assign ((size_t) juce::jmax (0, numBins), {});
+
+        for (const auto& s : comp.segments)
+        {
+            const auto first = juce::jlimit (0, numBins, (int) std::ceil ((double) (s.start - from) / samplesPerBin));
+            const auto last = juce::jlimit (0, numBins, (int) std::ceil ((double) (s.end - from) / samplesPerBin));
+
+            if (last <= first)
+                continue;
+
+            for (size_t t = 0; t < comp.takes.size(); ++t)
+                if (comp.takes[t].take == s.take)
+                {
+                    std::vector<Bin> part;
+                    comp.takeWaves[t]->getBins (channel, from + (juce::int64) (first * samplesPerBin), last - first, samplesPerBin, part);
+                    std::copy (part.begin(), part.end(), out.begin() + first);
+                }
+        }
+    }
+
+private:
+    const DemoComp& comp;
+};
+
+juce::int64 DemoComp::bar (double b)
+{
+    return (juce::int64) ((91.2 + (b - 89.0) * 1.856) * rate);
+}
+
+DemoComp::DemoComp()
+{
+    struct T { int take; double start, seconds; const char* detail; };
+    const T list[] = { { 1, 0.0, 246.0, "4:06" }, { 2, 0.0, 241.0, "4:01" }, { 3, 0.0, 239.0, "3:59" },
+                       { 4, 79.0, 132.0, "2:12" }, { 5, 0.0, 243.0, "4:03" } };
+    const char* verdicts[] = { "Discard", "Keeper", "Keeper", "Partial", "Keeper" };
+
+    for (const auto& t : list)
+    {
+        takes.push_back ({ t.take, "Take " + juce::String (t.take), juce::String (t.detail) + dot + verdicts[t.take - 1],
+                           (juce::int64) (t.start * rate), (juce::int64) ((t.start + t.seconds) * rate) });
+        takeWaves.push_back (std::make_unique<OffsetWaveform> ((juce::uint32) (20 + t.take), t.start, t.seconds, 245.0));
+    }
+
+    segments = { { 0, bar (89), 2, "Take 2" },
+                 { bar (89), bar (96), 3, "Take 3" },
+                 { bar (96), bar (104), 5, "Take 5" },
+                 { bar (104), bar (113), 2, "Take 2" },
+                 { bar (113), (juce::int64) (243.0 * rate), 5, "Take 5" } };
+
+    compWave = std::make_unique<CompWaveform> (*this);
+    rebuildEdits();
+    edits[1].fadeLength = (juce::int64) (0.038 * rate);   // the edit shown selected on the design board
+}
+
+juce::String DemoComp::getPassageName (juce::int64 position) const
+{
+    return position >= bar (89) && position < bar (121) ? passageName : juce::String();
+}
+
+void DemoComp::rebuildEdits()
+{
+    const auto old = edits;
+    edits.clear();
+
+    for (size_t k = 0; k + 1 < segments.size(); ++k)
+    {
+        if (segments[k].end != segments[k + 1].start)
+            continue;
+
+        ui::CompEdit e;
+        e.position = segments[k].end;
+        e.fadeLength = (juce::int64) (defaultMs * rate / 1000.0);
+        e.shape = defaultShape;
+
+        for (const auto& o : old)
+            if (std::abs (o.position - e.position) < (juce::int64) (rate * 0.002))
+            {
+                e.fadeLength = o.fadeLength;
+                e.shape = o.shape;
+            }
+
+        e.fromTake = segments[k].take;
+        e.toTake = segments[k + 1].take;
+        e.fromLabel = segments[k].label;
+        e.toLabel = segments[k + 1].label;
+        edits.push_back (e);
+    }
+
+    ++version;
+}
+
+void DemoComp::useTake (int take, juce::int64 start, juce::int64 end)
+{
+    std::vector<ui::CompSegment> result;
+
+    for (const auto& s : segments)
+    {
+        if (s.end <= start || s.start >= end)
+        {
+            result.push_back (s);
+            continue;
+        }
+
+        if (s.start < start) result.push_back ({ s.start, start, s.take, s.label });
+        if (s.end > end)     result.push_back ({ end, s.end, s.take, s.label });
+    }
+
+    result.push_back ({ start, end, take, "Take " + juce::String (take) });
+    std::sort (result.begin(), result.end(), [] (const auto& a, const auto& b) { return a.start < b.start; });
+
+    // Merge neighbours from the same take
+    segments.clear();
+    for (const auto& s : result)
+    {
+        if (! segments.empty() && segments.back().take == s.take && segments.back().end == s.start)
+            segments.back().end = s.end;
+        else
+            segments.push_back (s);
+    }
+
+    auditioned = 0;
+    rebuildEdits();
+}
+
+void DemoComp::setEditFade (int edit, juce::int64 length, ui::CompFadeShape shape)
+{
+    if (juce::isPositiveAndBelow (edit, (int) edits.size()))
+    {
+        edits[(size_t) edit].fadeLength = juce::jmax<juce::int64> (0, length);
+        edits[(size_t) edit].shape = shape;
+        ++version;
+    }
+}
+
+bool DemoComp::slideEdit (int edit, juce::int64 delta)
+{
+    if (! juce::isPositiveAndBelow (edit, (int) edits.size()))
+        return false;
+
+    const auto at = edits[(size_t) edit].position;
+
+    for (size_t k = 0; k + 1 < segments.size(); ++k)
+        if (segments[k].end == at)
+        {
+            const auto margin = (juce::int64) (rate * 0.01);
+            const auto moved = juce::jlimit (segments[k].start + margin, segments[k + 1].end - margin, at + delta);
+            segments[k].end = segments[k + 1].start = moved;
+            edits[(size_t) edit].position = moved;
+            ++version;
+            return moved != at;
+        }
+
+    return false;
+}
+
+bool DemoComp::performSourceDestEdit (ui::CompEditMode mode)
+{
+    if (! points.hasSource() || ! points.hasDestIn() || (mode == ui::CompEditMode::replace && ! points.hasDestRange()))
+        return false;
+
+    useTake (points.sourceTake, points.destIn, points.destIn + (points.sourceOut - points.sourceIn));
+    return true;
 }
 
 } // namespace fermata::gallery

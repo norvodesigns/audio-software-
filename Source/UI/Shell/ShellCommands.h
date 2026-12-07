@@ -33,7 +33,11 @@ namespace CommandIDs
         showComp,
         showEdit,
         showPitch,
-        showMix
+        showMix,
+
+        hearComp = 0x2400,   // Comp workspace: 0 hears the comp, 1 to 9 the take in that row
+        hearTake1,
+        hearTake9 = hearTake1 + 8
     };
 }
 
