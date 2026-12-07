@@ -9,6 +9,7 @@ namespace fermata::ui
 {
 
 class CompPage;
+class PitchPage;
 
 /** The whole window: header with workspace switcher, and one page per workspace.
 
@@ -31,6 +32,7 @@ public:
 
     ShellCommands& getCommands() noexcept { return *commands; }
     CompPage* getCompPage() const;
+    PitchPage* getPitchPage() const;
 
     void paint (juce::Graphics&) override;
     void resized() override;

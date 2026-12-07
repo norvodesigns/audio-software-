@@ -124,6 +124,7 @@ struct ExportOptions
 };
 
 class CompModel;
+class PitchModel;
 
 struct HealthItem
 {
@@ -214,6 +215,9 @@ public:
 
     // Comp workspace (Model/CompModel.h); nullptr where comping isn't available
     virtual CompModel* getComp() { return nullptr; }
+
+    // Pitch workspace (Model/PitchModel.h); nullptr where it isn't available
+    virtual PitchModel* getPitchModel() { return nullptr; }
 
     // Mixer
     virtual int getNumStrips() const { return 0; }

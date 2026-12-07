@@ -8,10 +8,10 @@ recording" canvas (Record, Comp, Edit, Pitch, Mix boards and the design system b
 | Folder | What lives there |
 | --- | --- |
 | `Theme/` | Design tokens (`FermataTheme.h`: colours, spacing, radii, motion, typography), the app-wide `FermataLookAndFeel`, and the embedded fonts (Inter, Instrument Serif, both SIL OFL). |
-| `Model/` | `UiModel.h`, the only seam between UI and engine (`ShellModel`, `WaveformSource`, meter readings), `CompModel.h` for the Comp workspace (takes, comp segments, edits, source to destination), and `AudioMath.h`, pure helpers for meter ballistics, fader law, gain advice and readouts. |
+| `Model/` | `UiModel.h`, the only seam between UI and engine (`ShellModel`, `WaveformSource`, meter readings), `CompModel.h` for the Comp workspace (takes, comp segments, edits, source to destination), `PitchModel.h` for the Pitch workspace (notes against their targets, pitch curves, corrections), and `AudioMath.h`, pure helpers for meter ballistics, fader law, gain advice and readouts. |
 | `Components/` | Reusable widgets: level meters, input card, transport bar, record button, segmented control, knob, fader, waveform view, header bar, icons. |
-| `Shell/` | The window: `MainShell` with the header, the commands and menus (`ShellCommands`), and one page per workspace (`RecordPage`, `CompPage`, `MixPage`; Edit and Pitch are placeholders until built). |
-| `Adapter/` | `WorkspaceShellModel`: `ShellModel` and `CompModel` over `fermata::Workspace` (`WorkspaceShellModelComp.cpp` holds the comp side). |
+| `Shell/` | The window: `MainShell` with the header, the commands and menus (`ShellCommands`), and one page per workspace (`RecordPage`, `CompPage`, `PitchPage`, `MixPage`; Edit is a placeholder until built). |
+| `Adapter/` | `WorkspaceShellModel`: `ShellModel`, `CompModel` and `PitchModel` over `fermata::Workspace` (`WorkspaceShellModelComp.cpp` holds the comp side, `WorkspaceShellModelPitch.cpp` the pitch side on top of `PitchService` and pitchcore). |
 | `MainComponentFactory.h` | Entry point the app calls: `fermata::ui::createMainComponent (fermata::Workspace&)`. |
 
 ## Rules

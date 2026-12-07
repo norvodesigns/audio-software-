@@ -184,6 +184,7 @@ WorkspaceShellModel::WorkspaceShellModel (Workspace& ws)
     workspace.getEngine().addChangeListener (this);
     workspace.getWaveforms().addChangeListener (this);
     workspace.getDeviceManager().addChangeListener (this);
+    workspace.getPitch().addChangeListener (this);
 
     workspace.getEngine().onError = [this] (const juce::String& message)
     {
@@ -202,6 +203,7 @@ WorkspaceShellModel::~WorkspaceShellModel()
     endGesture();
 
     workspace.getEngine().onError = nullptr;
+    workspace.getPitch().removeChangeListener (this);
     workspace.getDeviceManager().removeChangeListener (this);
     workspace.getWaveforms().removeChangeListener (this);
     workspace.getEngine().removeChangeListener (this);
@@ -227,6 +229,9 @@ void WorkspaceShellModel::attachToSession()
     attachedState.addListener (this);
     loudnessHistory.clear();
     clearAudition();   // a session saved mid-audition opens on its comp
+    pitchCaches.clear();
+    pitchJobs.clear();
+    pitchTrack = 0;
     structureChanged();
 }
 
@@ -236,6 +241,7 @@ void WorkspaceShellModel::structureChanged()
     lanesDirty = true;
     compDirty = true;
     ++compVersion;
+    ++pitchVersion;
 }
 
 void WorkspaceShellModel::changeListenerCallback (juce::ChangeBroadcaster* source)
@@ -247,6 +253,10 @@ void WorkspaceShellModel::changeListenerCallback (juce::ChangeBroadcaster* sourc
     else if (source == &workspace.getWaveforms())
     {
         ++waveformVersion;   // peaks finished building
+    }
+    else if (source == &workspace.getPitch())
+    {
+        ++pitchVersion;      // an analysis or render started or finished
     }
     else if (source == &workspace.getDeviceManager())
     {
@@ -275,10 +285,17 @@ void WorkspaceShellModel::valueTreePropertyChanged (juce::ValueTree& tree, const
 {
     changedSinceCheck = true;
 
+    if (isPitchSettingsNode (tree))
+        ++pitchVersion;      // tuning, key or reference A (also on undo)
+
     if (isUiState (tree))
         return;
 
-    if (tree.hasType (ids::TRACK))
+    if (tree.hasType (ids::PITCH))
+    {
+        ++pitchVersion;      // a source's corrections
+    }
+    else if (tree.hasType (ids::TRACK))
     {
         if (property == ids::name || property == ids::colour || property == ids::input || property == ids::numChannels)
             structureChanged();
@@ -288,6 +305,7 @@ void WorkspaceShellModel::valueTreePropertyChanged (juce::ValueTree& tree, const
         lanesDirty = true;
         compDirty = true;
         ++compVersion;
+        ++pitchVersion;
     }
     else if (tree.hasType (ids::SESSION) && property == ids::sampleRate)
     {

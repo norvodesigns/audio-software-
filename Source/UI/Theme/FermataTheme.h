@@ -70,6 +70,25 @@ namespace palette
     {
         return takeColours[(size_t) (juce::jmax (0, takeIndex) % 5)];
     }
+
+    // Intonation, shared by Pitch and Practice. Arrows point toward the target:
+    // sharp notes get an orange arrow down, flat notes a blue arrow up.
+    inline const juce::Colour sharp   { 0xfff2a65a };
+    inline const juce::Colour flat    { 0xff7aa7e8 };
+    inline const juce::Colour inTune  { 0xff8fc2ba };
+
+    // Pitch roll: piano keys and their lanes, ticks, and notes left as played (double stops)
+    inline const juce::Colour keyWhite      { 0xff14161a };
+    inline const juce::Colour keyBlack      { 0xff0f1013 };
+    inline const juce::Colour laneWhite     { 0xff131418 };
+    inline const juce::Colour laneBlack     { 0xff101114 };
+    inline const juce::Colour laneLine      { 0xff16181c };
+    inline const juce::Colour tick          { 0xff2a2d35 };
+    inline const juce::Colour divider       { 0xff1a1c21 };
+    inline const juce::Colour asPlayedFill  { 0x1a8a857c };
+    inline const juce::Colour asPlayedEdge  { 0xff3a3d45 };
+    inline const juce::Colour stripPeak     { 0x47cfc6b6 };   // the comp's waveform under the roll
+    inline const juce::Colour stripBody     { 0xffa79f91 };
 }
 
 //==============================================================================

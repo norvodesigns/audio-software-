@@ -37,7 +37,9 @@ namespace CommandIDs
 
         hearComp = 0x2400,   // Comp workspace: 0 hears the comp, 1 to 9 the take in that row
         hearTake1,
-        hearTake9 = hearTake1 + 8
+        hearTake9 = hearTake1 + 8,
+
+        selectAllNotes = 0x2500   // Pitch workspace
     };
 }
 

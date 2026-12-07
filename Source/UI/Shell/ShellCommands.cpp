@@ -1,6 +1,7 @@
 #include "ShellCommands.h"
 #include "MainShell.h"
 #include "CompPage.h"
+#include "PitchPage.h"
 #include "InputMenus.h"
 #include "../Model/AudioMath.h"
 
@@ -42,7 +43,8 @@ void ShellCommands::getAllCommands (juce::Array<juce::CommandID>& ids)
                     CommandIDs::importAudio, CommandIDs::exportMix, CommandIDs::audioSettings,
                     CommandIDs::undo, CommandIDs::redo, CommandIDs::addMarker,
                     CommandIDs::playStop, CommandIDs::record, CommandIDs::goToStart, CommandIDs::toggleLoop,
-                    CommandIDs::showRecord, CommandIDs::showComp, CommandIDs::showEdit, CommandIDs::showPitch, CommandIDs::showMix });
+                    CommandIDs::showRecord, CommandIDs::showComp, CommandIDs::showEdit, CommandIDs::showPitch, CommandIDs::showMix,
+                    CommandIDs::selectAllNotes });
 
     for (int id = CommandIDs::hearComp; id <= CommandIDs::hearTake9; ++id)
         ids.add (id);
@@ -152,6 +154,12 @@ void ShellCommands::getCommandInfo (juce::CommandID id, juce::ApplicationCommand
             break;
         }
 
+        case CommandIDs::selectAllNotes:
+            info.setInfo ("Select All Notes", "Selects every note in view in the Pitch workspace", "Edit", 0);
+            info.addDefaultKeypress ('a', cmd);
+            info.setActive (shell.getWorkspace() == HeaderBar::pitch);
+            break;
+
         default:
             if (id >= CommandIDs::hearComp && id <= CommandIDs::hearTake9)
             {
@@ -222,13 +230,26 @@ bool ShellCommands::perform (const InvocationInfo& info)
             shell.setWorkspace ((int) (info.commandID - CommandIDs::showRecord));
             break;
 
+        case CommandIDs::selectAllNotes:
+            if (auto* pitch = shell.getPitchPage(); pitch != nullptr && shell.getWorkspace() == HeaderBar::pitch)
+                pitch->selectAllInView();
+            break;
+
         default:
             if (info.commandID >= CommandIDs::hearComp && info.commandID <= CommandIDs::hearTake9)
             {
-                // Number keys only mean something on the Comp page; elsewhere they do nothing.
+                // Number keys only mean something on the Comp page; elsewhere they do nothing,
+                // except that Escape (and 0) clears the selection of notes on the Pitch page.
                 if (shell.getWorkspace() == HeaderBar::comp)
+                {
                     if (auto* comp = shell.getCompPage())
                         comp->auditionRow ((int) (info.commandID - CommandIDs::hearComp));
+                }
+                else if (shell.getWorkspace() == HeaderBar::pitch && info.commandID == CommandIDs::hearComp)
+                {
+                    if (auto* pitch = shell.getPitchPage())
+                        pitch->selectNotes ({});
+                }
                 break;
             }
             return false;
@@ -302,6 +323,7 @@ juce::PopupMenu ShellCommands::editMenu()
     m.addCommandItem (&manager, CommandIDs::redo);
     m.addSeparator();
     m.addCommandItem (&manager, CommandIDs::addMarker);
+    m.addCommandItem (&manager, CommandIDs::selectAllNotes);
 
     juce::WeakReference<ShellCommands> weak (this);
     m.addSubMenu ("Add Input", makeInputSourceMenu (model.getHardwareInputNames(), -1, 0, [weak] (int first, int n)

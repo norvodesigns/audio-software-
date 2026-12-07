@@ -4,6 +4,8 @@
 
 #include "WorkspaceShellModel.h"
 
+#include <algorithm>
+
 namespace fermata::ui
 {
 
@@ -20,6 +22,49 @@ inline bool sameClips (const std::vector<ClipData>& a, const std::vector<ClipDat
             return false;
 
     return true;
+}
+
+/** A stretch of a lane where one clip is on top (clips in z-order, top last). */
+struct Piece
+{
+    SampleTime start, end;
+    size_t clip;   // index into the clips given
+};
+
+/** What you hear from a lane: the topmost unmuted clip at each moment, merged into pieces. */
+inline std::vector<Piece> topmostPieces (const std::vector<ClipData>& clips)
+{
+    std::vector<SampleTime> edges;
+    for (const auto& c : clips)
+    {
+        edges.push_back (c.start);
+        edges.push_back (c.end());
+    }
+
+    std::sort (edges.begin(), edges.end());
+    edges.erase (std::unique (edges.begin(), edges.end()), edges.end());
+
+    std::vector<Piece> pieces;
+
+    for (size_t i = 0; i + 1 < edges.size(); ++i)
+    {
+        const auto a = edges[i], b = edges[i + 1];
+
+        for (size_t j = clips.size(); j-- > 0;)
+        {
+            if (clips[j].start <= a && clips[j].end() >= b)
+            {
+                if (! pieces.empty() && pieces.back().clip == j && pieces.back().end == a)
+                    pieces.back().end = b;
+                else
+                    pieces.push_back ({ a, b, j });
+
+                break;
+            }
+        }
+    }
+
+    return pieces;
 }
 }
 

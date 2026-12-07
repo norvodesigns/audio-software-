@@ -2,6 +2,7 @@
 #include "RecordPage.h"
 #include "MixPage.h"
 #include "CompPage.h"
+#include "PitchPage.h"
 #include "PlaceholderPage.h"
 
 namespace fermata::ui
@@ -19,8 +20,7 @@ MainShell::MainShell (ShellModel& m) : model (m)
     pages[HeaderBar::comp]   = std::make_unique<CompPage> (model);
     pages[HeaderBar::edit]   = std::make_unique<PlaceholderPage> ("Edit and repair",
         "Waveform and spectrum together. Page turns, bow clicks and chair creaks are found for you and healed in place, and nothing you do is destructive.");
-    pages[HeaderBar::pitch]  = std::make_unique<PlaceholderPage> ("Pitch and intonation",
-        "Every note against its target in your chosen temperament and reference A, with natural vibrato left exactly as played unless you change it.");
+    pages[HeaderBar::pitch]  = std::make_unique<PitchPage> (model);
     pages[HeaderBar::mix]    = std::make_unique<MixPage> (model);
 
     for (auto& p : pages)
@@ -97,11 +97,19 @@ void MainShell::refreshAll()
 
     if (auto* comp = getCompPage())
         comp->refresh();
+
+    if (auto* pitch = getPitchPage())
+        pitch->refresh();
 }
 
 CompPage* MainShell::getCompPage() const
 {
     return dynamic_cast<CompPage*> (pages[HeaderBar::comp].get());
+}
+
+PitchPage* MainShell::getPitchPage() const
+{
+    return dynamic_cast<PitchPage*> (pages[HeaderBar::pitch].get());
 }
 
 void MainShell::paint (juce::Graphics& g)

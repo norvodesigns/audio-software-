@@ -7,6 +7,7 @@
 
 #include "Engine/Workspace.h"
 #include "../Model/CompModel.h"
+#include "../Model/PitchModel.h"
 
 namespace fermata::ui
 {
@@ -36,10 +37,21 @@ namespace fermata::ui
       - Auditioning a take switches each track's audition lane directly, outside the undo
         history, and is cleared when another session is opened.
 
+    How the Pitch workspace maps onto it (WorkspaceShellModelPitch.cpp):
+      - It shows the comp of one track (the comp track unless another is chosen): the notes of
+        each source the comp uses, from that source's pitchcore analysis, placed where the
+        comp plays them.
+      - Targets and the in-tune judgement are pitchcore's (detectedNoteTargets and
+        classifyIntonation), the same rule the Practice view uses.
+      - A source's PitchEdit starts with amount 0, so nothing moves until notes are given a
+        correction; each change is one undo step through PitchService::setEdit. Tuning, key and
+        reference A are kept for the session in UI_STATE and copied into every edit.
+
     Message thread only.
 */
 class WorkspaceShellModel : public ShellModel,
                             public CompModel,
+                            public PitchModel,
                             private juce::ChangeListener,
                             private juce::ValueTree::Listener
 {
@@ -114,6 +126,7 @@ public:
     std::vector<HealthItem> getSessionHealth() const override;
 
     CompModel* getComp() override { return this; }
+    PitchModel* getPitchModel() override { return this; }
 
     // Mixer: one strip per track, then the master
     int getNumStrips() const override;
@@ -155,6 +168,32 @@ public:
     void setSourceDest (const CompSourceDest&) override;
     bool performSourceDestEdit (CompEditMode) override;
 
+    // Pitch (PitchModel)
+    juce::uint32 getPitchVersion() const override { return pitchVersion; }
+    double getPitchSampleRate() const override { return sampleRate(); }
+    juce::int64 getPitchLength() const override { return getCompLength(); }
+    juce::StringArray getPitchTracks() const override;
+    int getPitchTrack() const override;
+    void setPitchTrack (int) override;
+    PitchStatus getPitchStatus (juce::Range<juce::int64>) const override;
+    juce::String describePitchSources (juce::Range<juce::int64>) const override;
+    void analysePitch (juce::Range<juce::int64>) override;
+    float getPitchAnalysisProgress() const override;
+    std::vector<PitchNote> getPitchNotes (juce::Range<juce::int64>) const override;
+    void getPitchCurves (juce::int64 start, juce::int64 end, int numPoints,
+                         std::vector<float>& played, std::vector<float>& corrected) const override;
+    PitchSettings getPitchSettings() const override;
+    void setPitchSettings (const PitchSettings&) override;
+    juce::StringArray getTuningNames() const override;
+    juce::StringArray getKeyNames() const override;
+    void correctNotes (const std::vector<PitchNoteRef>&, const NoteCorrection&) override;
+    void retargetNotes (const std::vector<std::pair<PitchNoteRef, double>>&) override;
+    void resetNotes (const std::vector<PitchNoteRef>&) override;
+    NoteCorrection getCorrectionDefaults() const override;
+    void setCorrectionDefaults (const NoteCorrection&) override;
+    bool isCorrectionOn (juce::Range<juce::int64>) const override;
+    void setCorrectionOn (juce::Range<juce::int64>, bool) override;
+
     /** Shows an engine error to the user. Replaceable for tests. */
     std::function<void (const juce::String& title, const juce::String& message)> showError;
 
@@ -188,6 +227,7 @@ public:
     std::vector<InputSlot> getInputSlots() const;
     const std::vector<EditSlot>& getEditSlots() const;
     Uid getCompTrack() const;
+    Uid getPitchTrackUid() const;
     const std::vector<LaneSlot>& getLaneSlots() const;
     juce::int64 getTimelineLengthSamples() const;
 
@@ -241,6 +281,21 @@ private:
     SampleTime msToSamples (double ms) const;
     void clearAudition();
 
+    // Pitch
+    struct PitchPiece
+    {
+        SampleTime start = 0, end = 0;   // timeline
+        ClipData clip;
+    };
+
+    struct PitchCache;   // per source, defined in WorkspaceShellModelPitch.cpp
+
+    std::vector<PitchPiece> pitchPieces (juce::Range<juce::int64>) const;
+    std::vector<Uid> pitchSources (juce::Range<juce::int64>) const;
+    std::shared_ptr<PitchCache> pitchCacheFor (Uid source) const;
+    juce::ValueTree pitchSettingsNode (bool create) const;
+    bool isPitchSettingsNode (const juce::ValueTree&) const;
+
     Workspace& workspace;
     juce::ValueTree attachedState;
     juce::uint32 structureVersion = 1;
@@ -262,6 +317,11 @@ private:
     mutable Uid compTrack = 0;
     std::unique_ptr<TakeWaveform> compWaveform;
     int auditionedTake = 0;
+
+    juce::uint32 pitchVersion = 1;
+    Uid pitchTrack = 0;   // 0 = the comp track
+    mutable std::map<Uid, std::shared_ptr<PitchCache>> pitchCaches;
+    std::vector<std::shared_ptr<Job>> pitchJobs;
 
     std::unique_ptr<EditOps::Gesture> gesture;
     EditOps* gestureOps = nullptr;

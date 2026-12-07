@@ -11,6 +11,7 @@
 #include "DemoModel.h"
 #include "Shell/MainShell.h"
 #include "Shell/CompPage.h"
+#include "Shell/PitchPage.h"
 #include "Components/LevelMeter.h"
 
 namespace fermata::gallery
@@ -65,6 +66,17 @@ static int writeSnapshots (const juce::File& dir)
                 page->auditionRow (0);
                 page->refresh();
                 page->selectEdit (1);
+            }
+        }
+        else if (w == ui::HeaderBar::pitch)
+        {
+            // The Pitch board: bars 104 to 112, the playhead a third of the way in, the phrase selected
+            model.park (DemoComp::bar (106.8) / DemoComp::rate);
+            if (auto* page = shell.getPitchPage())
+            {
+                page->setVisibleRange (DemoComp::bar (104) - 20000, DemoComp::bar (113) - 60000);
+                page->refresh();
+                page->selectNotes (model.getDemoPitch().correctableNotes());
             }
         }
         else

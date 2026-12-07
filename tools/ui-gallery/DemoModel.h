@@ -2,6 +2,7 @@
 
 #include "Model/UiModel.h"
 #include "Model/CompModel.h"
+#include "Model/PitchModel.h"
 #include "Model/AudioMath.h"
 
 /*  Synthetic session used by the gallery: a violin recording of the Bach Chaconne in progress.
@@ -78,6 +79,55 @@ private:
     ui::CompFadeShape defaultShape = ui::CompFadeShape::equalPower;
 };
 
+/** Pitch of bars 104 to 112 of the arpeggios, as on the Pitch design board: eighteen notes
+    with natural vibrato, two of them a double stop, one already corrected. */
+class DemoPitch : public ui::PitchModel
+{
+public:
+    DemoPitch();
+
+    juce::uint32 getPitchVersion() const override       { return version; }
+    double getPitchSampleRate() const override          { return DemoComp::rate; }
+    juce::int64 getPitchLength() const override         { return (juce::int64) (245.0 * DemoComp::rate); }
+    juce::StringArray getPitchTracks() const override   { return { "Violin" }; }
+    int getPitchTrack() const override                  { return 0; }
+    void setPitchTrack (int) override                   {}
+    ui::PitchStatus getPitchStatus (juce::Range<juce::int64>) const override { return ui::PitchStatus::ready; }
+    juce::String describePitchSources (juce::Range<juce::int64>) const override { return "Take 2"; }
+    void analysePitch (juce::Range<juce::int64>) override {}
+    float getPitchAnalysisProgress() const override     { return 1.0f; }
+    std::vector<ui::PitchNote> getPitchNotes (juce::Range<juce::int64>) const override;
+    void getPitchCurves (juce::int64 start, juce::int64 end, int numPoints,
+                         std::vector<float>& played, std::vector<float>& corrected) const override;
+    ui::PitchSettings getPitchSettings() const override { return settings; }
+    void setPitchSettings (const ui::PitchSettings& s) override { settings = s; ++version; }
+    juce::StringArray getTuningNames() const override;
+    juce::StringArray getKeyNames() const override;
+    void correctNotes (const std::vector<ui::PitchNoteRef>&, const ui::NoteCorrection&) override;
+    void retargetNotes (const std::vector<std::pair<ui::PitchNoteRef, double>>&) override;
+    void resetNotes (const std::vector<ui::PitchNoteRef>&) override;
+    ui::NoteCorrection getCorrectionDefaults() const override { return defaults; }
+    void setCorrectionDefaults (const ui::NoteCorrection& c) override { defaults = c; }
+    bool isCorrectionOn (juce::Range<juce::int64>) const override { return correctionOn; }
+    void setCorrectionOn (juce::Range<juce::int64>, bool on) override { correctionOn = on; ++version; }
+
+    /** Every note that can be corrected (the snapshot selects them all). */
+    std::vector<ui::PitchNoteRef> correctableNotes() const;
+
+private:
+    struct DemoNote { int midi; double cents; bool doubleStop; double shift = 0.0; bool edited = false; };
+
+    double targetOf (const DemoNote& n) const;
+    juce::Range<juce::int64> spanOf (size_t index) const;
+    void update (ui::PitchNote&) const;
+
+    std::vector<DemoNote> phrase;
+    ui::PitchSettings settings;
+    ui::NoteCorrection defaults;
+    bool correctionOn = true;
+    juce::uint32 version = 1;
+};
+
 class DemoModel : public ui::ShellModel
 {
 public:
@@ -107,6 +157,8 @@ public:
     void unpark()                { recording = savedRecording; }
 
     ui::CompModel* getComp() override                  { return &comp; }
+    ui::PitchModel* getPitchModel() override           { return &pitch; }
+    DemoPitch& getDemoPitch()                          { return pitch; }
 
     int getNumTakeLanes() const override               { return 4; }
     ui::TakeLaneInfo getTakeLaneInfo (int) const override;
@@ -133,6 +185,7 @@ private:
     bool recording = true, playing = false, looping = false, savedRecording = true;
     double parked = 147.418;
     DemoComp comp;
+    DemoPitch pitch;
     std::array<bool, 2> armed { true, true }, monitoring { false, false };
     std::array<float, 4> gains { -2.5f, -6.0f, -9.0f, 0.0f };
     std::array<std::unique_ptr<DemoWaveform>, 4> waves;

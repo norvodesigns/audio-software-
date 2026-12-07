@@ -792,3 +792,202 @@ TEST_CASE ("The crossfade for new edits is kept with the session", "[ui][adapter
     CHECK (comp.getDefaultFadeShape() == ui::CompFadeShape::linear);
     CHECK_FALSE (f.model->canUndo());
 }
+
+//==============================================================================
+// Pitch workspace
+
+#if FERMATA_HAS_PITCHCORE
+namespace
+{
+    /** Writes a phrase of bowed-string-like notes (rich harmonics, light vibrato), each with a
+        gap after it, at A = 441. Returns the file. `notes` holds { midi, cents off }. */
+    juce::File writePhrase (const juce::File& file, double rate, const std::vector<std::pair<int, double>>& notes,
+                            double noteSeconds, double gapSeconds)
+    {
+        const auto noteLength = (int) (noteSeconds * rate), gapLength = (int) (gapSeconds * rate);
+        juce::AudioBuffer<float> buffer (1, (int) notes.size() * (noteLength + gapLength));
+        buffer.clear();
+        constexpr double pi = juce::MathConstants<double>::pi;
+
+        for (size_t k = 0; k < notes.size(); ++k)
+        {
+            const auto f0 = 441.0 * std::exp2 ((notes[k].first - 69) / 12.0 + notes[k].second / 1200.0);
+            const auto depth = 8.0 / 1200.0 * std::log (2.0);
+            auto* out = buffer.getWritePointer (0, (int) k * (noteLength + gapLength));
+
+            for (int i = 0; i < noteLength; ++i)
+            {
+                const auto t = i / rate;
+                const auto theta = 2.0 * pi * f0 * (t - depth * std::cos (2.0 * pi * 5.5 * t) / (2.0 * pi * 5.5));
+                double v = 0.0;
+                for (int h = 1; h <= 8; ++h)
+                    v += std::sin (h * theta) / h;
+
+                const auto envelope = juce::jmin (1.0, t / 0.04, (noteLength - i) / (0.05 * rate));
+                out[i] = (float) (0.2 * v * envelope);
+            }
+        }
+
+        file.getParentDirectory().createDirectory();
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+        auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}
+                                                       .withSampleRate (rate).withNumChannels (1).withBitsPerSample (24));
+        REQUIRE (writer != nullptr);
+        REQUIRE (writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples()));
+        return file;
+    }
+
+    template <typename Pred>
+    bool pumpUntil (Pred done, int timeoutMs = 60000)
+    {
+        const auto deadline = juce::Time::getMillisecondCounter() + (juce::uint32) timeoutMs;
+        while (! done())
+        {
+            if (juce::Time::getMillisecondCounter() > deadline)
+                return false;
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+        }
+        return true;
+    }
+}
+
+TEST_CASE ("Pitch: the comp's notes against their targets, corrected one undo step at a time", "[ui][adapter][pitch]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    auto* pitch = m.getPitchModel();
+    REQUIRE (pitch != nullptr);
+    REQUIRE (f.workspace->newSession (f.folder, "Tuning", 48000.0).wasOk());
+    f.workspace->dispatchPendingMessages();
+
+    const juce::Range<juce::int64> all { 0, pitch->getPitchLength() };
+    CHECK (pitch->getPitchStatus (all) == ui::PitchStatus::nothingHere);
+    CHECK (pitch->getTuningNames()[0].startsWith ("Adaptive"));
+    CHECK (pitch->getKeyNames().size() == 25);
+    CHECK (pitch->getKeyNames()[5] == "E major");
+    CHECK (pitch->getPitchSettings().referenceHz == Approx (441.0));
+
+    // D4, A4, D5 in tune, F5 30 cents sharp, A5 and D5 in tune
+    const std::vector<std::pair<int, double>> phrase { { 62, 0.0 }, { 69, 0.0 }, { 74, 0.0 }, { 77, 30.0 }, { 81, 0.0 }, { 74, 0.0 } };
+    const auto file = writePhrase (f.session().getAudioFolder().getChildFile ("phrase.wav"), 48000.0, phrase, 0.6, 0.08);
+    const auto length = (SampleTime) (phrase.size() * (size_t) ((int) (0.6 * 48000) + (int) (0.08 * 48000)));
+
+    const auto track = f.ops().addTrack ("Violin", 1, 0);
+    SourceData src;
+    src.file = f.session().makeRelativePath (file);
+    src.numChannels = 1;
+    src.length = length;
+    src.sampleRate = 48000.0;
+    src.origin = "recorded";
+    src.take = f.session().allocateTakeNumber();
+    ClipData clip;
+    clip.source = f.ops().addSource (src);
+    clip.take = src.take;
+    clip.start = f.seconds (2.0);   // the comp plays it from 2 s
+    clip.length = length;
+    REQUIRE (f.ops().addClip (track, clip) != 0);
+
+    CHECK (pitch->getPitchTracks() == juce::StringArray { "Violin" });
+    CHECK (pitch->getPitchTrack() == 0);
+    CHECK (pitch->getPitchStatus (all) == ui::PitchStatus::notAnalysed);
+    CHECK (pitch->describePitchSources (all) == "Take 1");
+
+    // Fixed equal temperament keeps the expected targets simple.
+    const auto equal = pitch->getTuningNames().indexOf ("Equal temperament");
+    REQUIRE (equal > 0);
+    pitch->setPitchSettings ({ equal, 0, 441.0 });
+    CHECK (m.getUndoDescription() == "Change Tuning");
+
+    const auto version = pitch->getPitchVersion();
+    pitch->analysePitch (all);
+    CHECK (pitch->getPitchVersion() != version);
+    CHECK (pitch->getPitchStatus (all) == ui::PitchStatus::analysing);
+    REQUIRE (pumpUntil ([&] { return pitch->getPitchStatus (all) != ui::PitchStatus::analysing; }));
+    REQUIRE (pitch->getPitchStatus (all) == ui::PitchStatus::ready);
+    CHECK (f.errors.isEmpty());
+
+    auto notes = pitch->getPitchNotes (all);
+    REQUIRE (notes.size() == phrase.size());
+
+    const char* names[] = { "D4", "A4", "D5", "F5", "A5", "D5" };
+    for (size_t i = 0; i < notes.size(); ++i)
+    {
+        INFO ("note " << i);
+        CHECK (notes[i].name == names[i]);
+        CHECK (notes[i].start >= f.seconds (2.0) + (SampleTime) (i * 0.68 * 48000.0) - f.seconds (0.05));
+        CHECK (notes[i].correctable);
+        CHECK_FALSE (notes[i].edited);
+        CHECK (notes[i].correctedCents == Approx (notes[i].playedCents));
+    }
+
+    const auto& sharp = notes[3];
+    CHECK (sharp.deviationCents == Approx (30.0).margin (5.0));
+    CHECK (sharp.intonation == ui::Intonation::clearlyOut);
+    CHECK (notes[1].intonation == ui::Intonation::inTune);
+    CHECK (std::abs (notes[1].deviationCents) < 5.0);
+
+    // Curves: pitched inside the notes, silent in the gaps; nothing corrected yet.
+    std::vector<float> played, corrected;
+    pitch->getPitchCurves (sharp.start, sharp.end, 50, played, corrected);
+    REQUIRE (played.size() == 50);
+    CHECK (played[25] == Approx (sharp.playedCents).margin (15.0));
+    CHECK (corrected[25] == Approx (played[25]));
+
+    // Fix the sharp F: one undo step, it now sounds on its target.
+    ui::NoteCorrection fix;
+    pitch->correctNotes ({ sharp.ref }, fix);
+    CHECK (m.getUndoDescription() == "Correct Note");
+    notes = pitch->getPitchNotes (all);
+    CHECK (notes[3].edited);
+    CHECK (notes[3].correctedCents == Approx (notes[3].targetCents).margin (1.0));
+    CHECK (notes[3].intonation == ui::Intonation::inTune);
+    CHECK_FALSE (notes[2].edited);
+    CHECK (pitch->isCorrectionOn (all));
+
+    pitch->getPitchCurves (notes[3].start, notes[3].end, 50, played, corrected);
+    CHECK (corrected[25] == Approx (played[25] - 30.0f).margin (6.0));
+
+    // Compare A/B
+    pitch->setCorrectionOn (all, false);
+    CHECK_FALSE (pitch->isCorrectionOn (all));
+    CHECK (pitch->getPitchNotes (all)[3].deviationCents == Approx (30.0).margin (5.0));
+    pitch->setCorrectionOn (all, true);
+    CHECK (pitch->isCorrectionOn (all));
+
+    m.undo();   // correction on
+    m.undo();   // correction off
+    m.undo();   // the fix
+    notes = pitch->getPitchNotes (all);
+    CHECK_FALSE (notes[3].edited);
+    CHECK (notes[3].deviationCents == Approx (30.0).margin (5.0));
+
+    // Drag a note: it goes exactly where it was put.
+    pitch->retargetNotes ({ { notes[1].ref, notes[1].targetCents + 12.0 } });
+    CHECK (m.getUndoDescription() == "Move Note");
+    notes = pitch->getPitchNotes (all);
+    CHECK (notes[1].edited);
+    CHECK (notes[1].deviationCents == Approx (12.0).margin (0.5));
+    CHECK (notes[1].intonation == ui::Intonation::noticeable);
+
+    // Double-click resets it.
+    pitch->resetNotes ({ notes[1].ref });
+    CHECK (m.getUndoDescription() == "Reset Notes");
+    CHECK_FALSE (pitch->getPitchNotes (all)[1].edited);
+
+    // A new reference moves every target, and changes corrections already made, in one step.
+    pitch->correctNotes ({ notes[3].ref }, fix);
+    pitch->setPitchSettings ({ equal, 0, 442.0 });
+    CHECK (m.getUndoDescription() == "Change Tuning");
+    CHECK (pitch->getPitchSettings().referenceHz == Approx (442.0));
+    m.undo();
+    CHECK (pitch->getPitchSettings().referenceHz == Approx (441.0));
+
+    // The sliders' values are kept with the session, outside the undo history.
+    const auto undoBefore = m.getUndoDescription();
+    pitch->setCorrectionDefaults ({ 0.7, 1.0, 0.5, 60.0 });
+    CHECK (pitch->getCorrectionDefaults().amount == Approx (0.7));
+    CHECK (pitch->getCorrectionDefaults().transitionMs == Approx (60.0));
+    CHECK (m.getUndoDescription() == undoBefore);
+}
+#endif
