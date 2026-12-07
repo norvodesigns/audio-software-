@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <limits>
 #include <memory>
 
 #include "Fft.h"
@@ -19,6 +20,9 @@ constexpr double kMaxPartialHz = 7000.0;
 constexpr double kSecondMinShare = 0.08;   ///< Second note must carry at least this share of the power...
 constexpr double kSecondExplains = 0.6;    ///< ...and explain this much of what f0 leaves unexplained.
 constexpr double kSubharmonicResidual = 0.06;  ///< Power allowed off the two notes' harmonics.
+/// A quieter note on the subharmonic's multiples of 2 or 4 (4 or 6), not shared with the louder
+/// note, must carry this share of the harmonic power to count as the second note of a double stop.
+constexpr double kPartnerShare = 0.05;
 
 double centsBetween(double a, double b) { return 1200.0 * std::log2(a / b); }
 
@@ -163,6 +167,8 @@ SecondPitch PolyphonyDetector::analyse(const float* x, std::int64_t n, std::int6
         if (H[h] > 0.0) ++present;
     }
     // A single note tracked at a third or fifth of its pitch: only every 3rd (5th) harmonic sounds.
+    // Unless a quieter second note sounds a fifth / fourth (thirds) away, on its own multiples:
+    // then this is the common subharmonic of a double stop (case 2).
     if (sumH > 0.0 && present >= 2) {
         for (int m : {3, 5}) {
             if (m * f0 > maxHz_) continue;
@@ -170,11 +176,18 @@ SecondPitch PolyphonyDetector::analyse(const float* x, std::int64_t n, std::int6
             for (int h = m; h <= kMaxH; h += m) on += H[h];
             // (Reverb of earlier notes can land on the other harmonics, hence not 100%; a real
             // note at the low pitch has strong 1st and 2nd harmonics.)
-            if (on >= 0.8 * sumH) {
-                out.upper = m;
-                out.lower = 0;
-                return out;
+            if (on < 0.8 * sumH) continue;
+            double partner = 0.0;
+            for (int p : {m - 1, m + 1}) {
+                double only = 0.0;
+                for (int h = p; h <= kMaxH; h += p)
+                    if (h % m != 0) only += H[h];
+                partner = std::max(partner, only);
             }
+            if (partner >= kPartnerShare * sumH) continue;
+            out.upper = m;
+            out.lower = 0;
+            return out;
         }
     }
 
@@ -411,4 +424,198 @@ void absorbTransitionOverlaps(Analysis& A, const AnalysisSettings& S) {
     }
 }
 
+void refineSecondPitches(const float* x, std::int64_t n, Analysis& A, const AnalysisSettings& S) {
+    if (A.secondCents.size() != A.frames.size()) return;
+    constexpr double kTolerance = 80.0, kMinShare = 0.01, kConfirmShare = 0.5;
+    const double sr = A.sampleRate;
+    const int L = std::max(64, static_cast<int>(std::lround(0.032 * sr)));
+    // Harmonics within this distance of the other note's partials are left out: over the short
+    // window they leak into each other and pull the estimate towards the other note.
+    const double kClearHz = 2.5 * sr / L;
+    std::vector<double> w(static_cast<size_t>(L));
+    for (int i = 0; i < L; ++i) w[static_cast<size_t>(i)] = 0.5 - 0.5 * std::cos(2.0 * kPi * (i + 0.5) / L);
+    std::vector<double> seg(static_cast<size_t>(L));
+    std::vector<std::complex<double>> base;
+
+    // Load the window around frame t; returns its energy.
+    auto load = [&](size_t t) {
+        const std::int64_t s0 = static_cast<std::int64_t>(t) * A.hopSize - L / 2;
+        double energy = 0.0;
+        for (int k = 0; k < L; ++k) {
+            const std::int64_t s = s0 + k;
+            seg[static_cast<size_t>(k)] = (s >= 0 && s < n ? x[s] : 0.0f) * w[static_cast<size_t>(k)];
+            energy += seg[static_cast<size_t>(k)] * seg[static_cast<size_t>(k)];
+        }
+        return energy;
+    };
+    // Harmonic energy of the second note on a grid of offsets (cents) around a pitch track that
+    // moves by `glide(k)` cents over the window (k = sample in window): sum over its harmonics
+    // clear of the main note's. Returns the refined offset, or NaN without a clear peak.
+    auto search = [&](double centreCents, double mainHz, double energy, double range, double step, double maxHz,
+                      const std::vector<double>* glide) {
+        const double fc = centsToHz(centreCents);
+        const int H = std::max(1, static_cast<int>(std::min(maxHz, 0.45 * sr) / fc));
+        // Partials as played along the track: base[h][k] = seg[k] * exp(-i h phi(k)).
+        base.assign(static_cast<size_t>(H) * L, {0.0, 0.0});
+        double ph = 0.0;
+        std::vector<char> clear(static_cast<size_t>(H) + 1, 1);
+        for (int h = 1; h <= H; ++h) {
+            const double hz = h * fc, m = std::round(hz / mainHz);
+            clear[static_cast<size_t>(h)] = !(m >= 1.0 && std::abs(hz - m * mainHz) < kClearHz);
+        }
+        for (int k = 0; k < L; ++k) {
+            const double cents = glide ? (*glide)[static_cast<size_t>(k)] : 0.0;
+            ph += 2.0 * kPi * fc * std::exp2(cents / 1200.0) / sr;
+            const std::complex<double> z1(std::cos(ph), -std::sin(ph));
+            std::complex<double> z(seg[static_cast<size_t>(k)], 0.0);
+            for (int h = 1; h <= H; ++h) {
+                z *= z1;
+                base[static_cast<size_t>(h - 1) * L + k] = z;
+            }
+        }
+        const int steps = static_cast<int>(std::lround(2.0 * range / step)) + 1;
+        std::vector<double> E(static_cast<size_t>(steps), 0.0);
+        for (int j = 0; j < steps; ++j) {
+            const double dw = 2.0 * kPi * fc * (std::exp2((-range + j * step) / 1200.0) - 1.0) / sr;
+            for (int h = 1; h <= H; ++h) {
+                if (!clear[static_cast<size_t>(h)]) continue;
+                const std::complex<double> rot(std::cos(h * dw), -std::sin(h * dw));
+                std::complex<double> z(1.0, 0.0), acc(0.0, 0.0);
+                const std::complex<double>* b = &base[static_cast<size_t>(h - 1) * L];
+                for (int k = 0; k < L; ++k) {
+                    acc += b[k] * z;
+                    z *= rot;
+                }
+                E[static_cast<size_t>(j)] += std::norm(acc);
+            }
+        }
+        const int best = static_cast<int>(std::max_element(E.begin(), E.end()) - E.begin());
+        if (best == 0 || best == steps - 1) return std::numeric_limits<double>::quiet_NaN();
+        // A partial of amplitude a gives |X|^2 = a^2 L^2 / 16 against its windowed energy 3 a^2 L / 16.
+        if (E[static_cast<size_t>(best)] < kMinShare * energy * L / 3.0) return std::numeric_limits<double>::quiet_NaN();
+        const double ya = E[static_cast<size_t>(best - 1)], yb = E[static_cast<size_t>(best)], yc = E[static_cast<size_t>(best + 1)];
+        const double den = ya - 2.0 * yb + yc;
+        const double off = den < 0.0 ? std::clamp(0.5 * (ya - yc) / den, -0.5, 0.5) : 0.0;
+        return -range + (best + off) * step;
+    };
+    auto interpolateOdd = [](std::vector<double>& v) {
+        const int F = static_cast<int>(v.size());
+        for (int i = 1; i < F; i += 2) {
+            const double a = v[static_cast<size_t>(i - 1)], b = i + 1 < F ? v[static_cast<size_t>(i + 1)] : a;
+            if (!std::isnan(a) && !std::isnan(b)) v[static_cast<size_t>(i)] = 0.5 * (a + b);
+        }
+    };
+
+    for (auto& note : A.notes) {
+        if (!note.isDoubleStop()) continue;
+        int f0, f1;
+        framesOf(A, note.start, note.end, f0, f1);
+        f1 = std::min(f1, static_cast<int>(A.frames.size()));
+        const int F = f1 - f0;
+        if (F < 3) continue;
+        // Main pitch per frame (whichever measurement lies near the note's centre), gaps filled.
+        std::vector<double> mainC(static_cast<size_t>(F), NAN);
+        for (int i = 0; i < F; ++i) {
+            const size_t t = static_cast<size_t>(f0 + i);
+            const double p = A.frameCents(t), q = A.secondCents[t];
+            if (std::abs(p - note.centerCents) < kTolerance) mainC[static_cast<size_t>(i)] = p;
+            else if (std::abs(q - note.centerCents) < kTolerance) mainC[static_cast<size_t>(i)] = q;
+        }
+        auto fill = [](std::vector<double>& v, double fallback) {
+            const int N = static_cast<int>(v.size());
+            int prev = -1;
+            for (int i = 0; i <= N; ++i) {
+                if (i < N && std::isnan(v[static_cast<size_t>(i)])) continue;
+                if (prev < 0 && i == N) {
+                    std::fill(v.begin(), v.end(), fallback);
+                    return false;
+                }
+                const double a = prev >= 0 ? v[static_cast<size_t>(prev)] : v[static_cast<size_t>(i)];
+                const double b = i < N ? v[static_cast<size_t>(i)] : a;
+                for (int k = prev + 1; k < i; ++k) v[static_cast<size_t>(k)] = prev < 0 ? b : (i == N ? a : a + (b - a) * (k - prev) / static_cast<double>(i - prev));
+                prev = i;
+            }
+            return true;
+        };
+        fill(mainC, note.centerCents);
+
+        // Pass 1: steady pitch within the window, +-25 c around the expected second pitch.
+        std::vector<double> track(static_cast<size_t>(F), NAN);
+        for (int i = 0; i < F; i += 2) {
+            const size_t t = static_cast<size_t>(f0 + i);
+            const double q = A.secondCents[t];
+            const double expected = std::abs(q - note.secondCents) < kTolerance
+                                        ? q
+                                        : note.secondCents + (mainC[static_cast<size_t>(i)] - note.centerCents);
+            const double energy = load(t);
+            if (energy <= 0.0) continue;
+            const double d = search(expected, centsToHz(mainC[static_cast<size_t>(i)]), energy, 25.0, 5.0, 4000.0, nullptr);
+            if (!std::isnan(d)) track[static_cast<size_t>(i)] = expected + d;
+        }
+        interpolateOdd(track);
+        std::vector<double> present = track;  // where the second note was found
+        if (!fill(track, note.secondCents)) continue;
+
+        // Pass 2: follow the pass-1 track through the window (vibrato), finer and with more
+        // harmonics, close around it.
+        std::vector<double> refined(static_cast<size_t>(F), NAN), glide(static_cast<size_t>(L));
+        for (int i = 0; i < F; i += 2) {
+            if (std::isnan(present[static_cast<size_t>(i)])) continue;
+            const size_t t = static_cast<size_t>(f0 + i);
+            const double energy = load(t);
+            const double centre = track[static_cast<size_t>(i)];
+            for (int k = 0; k < L; ++k) {
+                const double fr = std::clamp(i + (k - L / 2) / static_cast<double>(A.hopSize), 0.0, F - 1.0);
+                const int a = static_cast<int>(fr), b = std::min(a + 1, F - 1);
+                glide[static_cast<size_t>(k)] = track[static_cast<size_t>(a)] + (fr - a) * (track[static_cast<size_t>(b)] - track[static_cast<size_t>(a)]) - centre;
+            }
+            const double d = search(centre, centsToHz(mainC[static_cast<size_t>(i)]), energy, 6.0, 2.0, 6000.0, &glide);
+            refined[static_cast<size_t>(i)] = std::isnan(d) ? centre : centre + d;
+        }
+        interpolateOdd(refined);
+        // The search confirms the second note: where it is found on most frames the detector saw
+        // it on, the detector's own measurement stays on the others (weak, or masked over this
+        // short window); where it is rarely found, this was not a double stop.
+        int detected = 0, confirmed = 0;
+        for (int i = 0; i < F; ++i) {
+            if (std::isnan(A.secondCents[static_cast<size_t>(f0 + i)])) continue;
+            ++detected;
+            if (!std::isnan(refined[static_cast<size_t>(i)])) ++confirmed;
+        }
+        const bool keepDetected = confirmed >= kConfirmShare * detected;
+        for (int i = 0; i < F; ++i) {
+            const double r = refined[static_cast<size_t>(i)];
+            if (!std::isnan(r) || !keepDetected) A.secondCents[static_cast<size_t>(f0 + i)] = static_cast<float>(r);
+        }
+
+        // The main pitch the same way (the tracker's period estimate is pulled by the other
+        // string's partials), on frames where it was tracked.
+        std::vector<double> secondFilled = refined;
+        fill(secondFilled, note.secondCents);
+        std::vector<double> mainRefined(static_cast<size_t>(F), NAN);
+        for (int i = 0; i < F; i += 2) {
+            const size_t t = static_cast<size_t>(f0 + i);
+            if (!(std::abs(A.frameCents(t) - note.centerCents) < kTolerance)) continue;
+            const double energy = load(t);
+            const double centre = mainC[static_cast<size_t>(i)];
+            for (int k = 0; k < L; ++k) {
+                const double fr = std::clamp(i + (k - L / 2) / static_cast<double>(A.hopSize), 0.0, F - 1.0);
+                const int a = static_cast<int>(fr), b = std::min(a + 1, F - 1);
+                glide[static_cast<size_t>(k)] = mainC[static_cast<size_t>(a)] + (fr - a) * (mainC[static_cast<size_t>(b)] - mainC[static_cast<size_t>(a)]) - centre;
+            }
+            const double d = search(centre, centsToHz(secondFilled[static_cast<size_t>(i)]), energy, 6.0, 2.0, 6000.0, &glide);
+            if (!std::isnan(d)) mainRefined[static_cast<size_t>(i)] = centre + d;
+        }
+        interpolateOdd(mainRefined);
+        for (int i = 0; i < F; ++i) {
+            const double m = mainRefined[static_cast<size_t>(i)];
+            auto& fr = A.frames[static_cast<size_t>(f0 + i)];
+            if (!std::isnan(m) && fr.f0Hz > 0.0f && std::abs(A.frameCents(static_cast<size_t>(f0 + i)) - note.centerCents) < kTolerance)
+                fr.f0Hz = static_cast<float>(centsToHz(m));
+        }
+        computeNoteStats(A, S, note);
+    }
+}
+
 }  // namespace pitchcore::detail
+

@@ -2,6 +2,7 @@ add_executable(pitchcore_tests
     TestSignals.cpp
     test_analysis.cpp
     test_correction.cpp
+    test_double_stops.cpp
     test_intonation.cpp
     test_note_targets.cpp
     test_polyphony.cpp

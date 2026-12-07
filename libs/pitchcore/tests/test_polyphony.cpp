@@ -1,6 +1,6 @@
 // Double stops, strings left ringing and reverb: the analysis must report two-note sounds as
-// double stops (left alone by default correction) and must not mistake a single note in a live
-// room for one.
+// double stops (left alone by default correction; test_double_stops.cpp moves them) and must not
+// mistake a single note in a live room for one.
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
@@ -92,7 +92,12 @@ TEST_CASE("Default correction leaves a double stop alone; an explicit target sti
     edit.noteEdits.push_back(e);
     const auto withTarget = buildCorrectionCurve(a, edit);
     REQUIRE(withTarget.notes[1].corrected);
-    REQUIRE(std::abs(withTarget.shiftCents[mid] + 10.0f) < 0.5f);
+    // The target moves only the note it names (the other string keeps its pitch), and not through
+    // the pitch-synchronous path, which would move both.
+    REQUIRE(withTarget.notes[1].doubleStop);
+    REQUIRE(withTarget.shiftCents[mid] == 0.0f);
+    REQUIRE(std::abs(withTarget.doubleStopMainCents[mid] + 10.0f) < 0.5f);
+    REQUIRE(withTarget.doubleStopSecondCents[mid] == 0.0f);
 }
 
 TEST_CASE("Single notes in a reverberant hall are not double stops, and keep their octave", "[polyphony]") {

@@ -393,6 +393,7 @@ std::string toJson(const PitchEdit& e) {
     w.field("attackRampMs", s.attackRampMs);
     w.field("preserveFormants", s.preserveFormants);
     w.field("formantShiftCents", s.formantShiftCents);
+    if (s.correctDoubleStops) w.field("correctDoubleStops", true);
     w.endObject();
     w.beginArray("notes");
     for (const auto& n : e.noteEdits) {
@@ -404,6 +405,7 @@ std::string toJson(const PitchEdit& e) {
         optionalField(w, "vibratoScale", n.vibratoScale);
         optionalField(w, "driftCorrection", n.driftCorrection);
         optionalField(w, "formantShiftCents", n.formantShiftCents);
+        optionalField(w, "secondTarget", n.secondTargetCents);
         if (n.bypass) w.field("bypass", true);
         w.endObject();
     }
@@ -435,6 +437,7 @@ bool fromJson(const std::string& json, PitchEdit& out, std::string* error) {
         cs.attackRampMs = s->numberOr("attackRampMs", cs.attackRampMs);
         cs.preserveFormants = s->boolOr("preserveFormants", cs.preserveFormants);
         cs.formantShiftCents = s->numberOr("formantShiftCents", cs.formantShiftCents);
+        cs.correctDoubleStops = s->boolOr("correctDoubleStops", cs.correctDoubleStops);
     }
     if (const JsonValue* notes = root.find("notes")) {
         for (const auto& nv : notes->array) {
@@ -446,6 +449,7 @@ bool fromJson(const std::string& json, PitchEdit& out, std::string* error) {
             n.vibratoScale = optionalRead(nv, "vibratoScale");
             n.driftCorrection = optionalRead(nv, "driftCorrection");
             n.formantShiftCents = optionalRead(nv, "formantShiftCents");
+            n.secondTargetCents = optionalRead(nv, "secondTarget");
             n.bypass = nv.boolOr("bypass", false);
             if (n.end < n.start) return setError(error, "Invalid note edit range");
             e.noteEdits.push_back(n);

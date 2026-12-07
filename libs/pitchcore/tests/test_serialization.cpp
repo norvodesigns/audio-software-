@@ -108,6 +108,7 @@ TEST_CASE("Pitch edits round-trip through JSON", "[serialization]") {
     e.settings.transitionMs = 55;
     e.settings.preserveFormants = false;
     e.settings.formantShiftCents = -35;
+    e.settings.correctDoubleStops = true;
     e.settings.targets.style = TargetStyle::Fixed;
     e.settings.targets.followPlayer = false;
     e.settings.targets.withPiano = true;
@@ -122,6 +123,7 @@ TEST_CASE("Pitch edits round-trip through JSON", "[serialization]") {
     n.start = 12345;
     n.end = 67890;
     n.targetCents = 7012.25;
+    n.secondTargetCents = 6310.5;
     n.vibratoScale = 0.0;
     NoteEdit m;
     m.start = 70000;
@@ -134,8 +136,11 @@ TEST_CASE("Pitch edits round-trip through JSON", "[serialization]") {
     REQUIRE(fromJson(toJson(e), back, &err));
     REQUIRE(toJson(back) == toJson(e));
     REQUIRE(back.noteEdits[0].targetCents == 7012.25);
+    REQUIRE(back.noteEdits[0].secondTargetCents == 6310.5);
     REQUIRE_FALSE(back.noteEdits[0].amount.has_value());
     REQUIRE(back.noteEdits[1].bypass);
+    REQUIRE_FALSE(back.noteEdits[1].secondTargetCents.has_value());
+    REQUIRE(back.settings.correctDoubleStops);
     REQUIRE(back.settings.tuning.customOffsets[6] == 12.0);
     REQUIRE(back.settings.targets.style == TargetStyle::Fixed);
     REQUIRE_FALSE(back.settings.targets.followPlayer);
@@ -154,6 +159,7 @@ TEST_CASE("Pitch edits round-trip through JSON", "[serialization]") {
     REQUIRE(back.settings.targets.followPlayer);
     REQUIRE(back.settings.targets.keys.empty());
     REQUIRE(back.settings.tuning.referenceHz == 441.0);
+    REQUIRE_FALSE(back.settings.correctDoubleStops);
 }
 
 TEST_CASE("JSON is independent of the process locale", "[serialization]") {

@@ -73,4 +73,10 @@ void rejectRingingStrings(Analysis& analysis, const std::vector<float>& secondLe
 /// exactly the previous and the next note is that overlap, not a note: it is split between them.
 void absorbTransitionOverlaps(Analysis& analysis, const AnalysisSettings& settings);
 
+/// Precise second-pitch track inside double-stop notes (for moving the two notes independently):
+/// per frame, the pitch near the expected second note whose harmonics (those clear of the main
+/// note's) carry the most energy, over a short window, so the second note's own vibrato is
+/// followed. Frames where the second note is too weak keep NaN.
+void refineSecondPitches(const float* x, std::int64_t n, Analysis& analysis, const AnalysisSettings& settings);
+
 }  // namespace pitchcore::detail

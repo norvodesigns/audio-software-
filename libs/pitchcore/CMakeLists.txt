@@ -23,6 +23,7 @@ add_library(pitchcore STATIC
     src/NoteTargets.cpp
     src/PitchTracker.cpp
     src/Polyphony.cpp
+    src/DoubleStop.cpp
     src/Renderer.cpp
     src/Segmenter.cpp
     src/Serialization.cpp

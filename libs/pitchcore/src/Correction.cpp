@@ -138,6 +138,27 @@ std::vector<double> buildTrack(const Analysis& A, const CorrectionSettings& S, c
     return track;
 }
 
+// Pure (beatless) interval nearest to `interval` cents, within 30 c, from the intervals strings tune
+// double stops to; NaN when there is none (seconds, sevenths, tritone).
+double pureInterval(double interval) {
+    static const double kPure[] = {0.0, 315.64, 386.31, 498.04, 701.96, 813.69, 884.36};
+    const double sign = interval < 0.0 ? -1.0 : 1.0;
+    const double a = std::abs(interval);
+    const double octaves = std::floor((a + 50.0) / 1200.0);
+    double best = std::numeric_limits<double>::quiet_NaN(), bestD = 30.0;
+    for (double o = std::max(0.0, octaves - 1.0); o <= octaves; o += 1.0)
+        for (double p : kPure) {
+            const double c = 1200.0 * o + p;
+            if (std::abs(a - c) <= bestD) {
+                bestD = std::abs(a - c);
+                best = c;
+            }
+        }
+    return sign * best;
+}
+
+constexpr double kDoubleStopRampMs = 30.0;
+
 }  // namespace
 
 const NoteEdit* PitchEdit::findEdit(const Note& note) const {
@@ -155,10 +176,9 @@ const NoteEdit* PitchEdit::findEdit(const Note& note) const {
 }
 
 bool CorrectionCurve::isIdentity() const {
-    for (float s : shiftCents)
-        if (s != 0.0f) return false;
-    for (float s : formantCents)
-        if (s != 0.0f) return false;
+    for (const auto* v : {&shiftCents, &formantCents, &doubleStopMainCents, &doubleStopSecondCents})
+        for (float s : *v)
+            if (s != 0.0f) return false;
     return true;
 }
 
@@ -177,6 +197,11 @@ CorrectionCurve buildCorrectionCurve(const Analysis& A, const PitchEdit& E, cons
     std::vector<NoteSpan> spans;
     std::vector<double> base, vib, drift, formant;
     std::vector<int> owner(static_cast<size_t>(T), -1);
+    struct MovedDoubleStop {
+        int first, last;
+        double mainShift, secondShift;
+    };
+    std::vector<MovedDoubleStop> doubleStops;
 
     curve.keys = targets.keys;
     curve.keysEstimated = targets.keysEstimated;
@@ -211,6 +236,45 @@ CorrectionCurve buildCorrectionCurve(const Analysis& A, const PitchEdit& E, cons
         r.driftCorrection = std::clamp(e && e->driftCorrection ? *e->driftCorrection : S.driftCorrection, 0.0, 1.0);
         r.formantShiftCents = std::clamp(e && e->formantShiftCents ? *e->formantShiftCents : S.formantShiftCents, -1200.0, 1200.0);
 
+        // Double stops move note by note (sinusoidal re-synthesis at render), never through the
+        // pitch-synchronous path, which would chop the other string.
+        const bool explicitSecond = e && e->secondTargetCents.has_value();
+        if (n.isDoubleStop() && E.enabled && !(e && e->bypass) && (explicitTarget || explicitSecond || S.correctDoubleStops)) {
+            const double dist = r.targetCents - n.centerCents;
+            double mainShift = 0.0;
+            if (explicitTarget) mainShift = r.amount * dist;
+            else if (S.correctDoubleStops && std::abs(dist) > S.toleranceCents) mainShift = r.amount * dist;
+            double secondTarget = n.secondCents;
+            if (explicitSecond) {
+                secondTarget = *e->secondTargetCents;
+            } else if (S.correctDoubleStops) {
+                const double pure = pureInterval(n.secondCents - n.centerCents);
+                secondTarget = std::isnan(pure) ? n.secondCents + dist : r.targetCents + pure;
+            }
+            const double secondDist = secondTarget - n.secondCents;
+            const double secondShift = (!explicitSecond && std::abs(secondDist) <= S.toleranceCents) ? 0.0 : r.amount * secondDist;
+            r.doubleStop = true;
+            r.vibratoScale = 1.0;
+            r.driftCorrection = 0.0;
+            r.formantShiftCents = 0.0;
+            r.centerShiftCents = mainShift;
+            r.secondTargetCents = secondTarget;
+            r.secondShiftCents = secondShift;
+            r.corrected = mainShift != 0.0 || secondShift != 0.0;
+            int f0, f1;
+            detail::framesOf(A, n.start, n.end, f0, f1);
+            if (!spans.empty()) f0 = std::max(f0, spans.back().last);
+            if (f1 <= f0) continue;
+            spans.push_back({f0, f1, n.centerCents});
+            base.push_back(0.0);
+            vib.push_back(1.0);
+            drift.push_back(0.0);
+            formant.push_back(0.0);
+            for (int f = f0; f < f1; ++f) owner[static_cast<size_t>(f)] = static_cast<int>(i);
+            if (r.corrected) doubleStops.push_back({f0, std::min(f1, T), mainShift, secondShift});
+            continue;
+        }
+
         const bool skip = !E.enabled || (e && e->bypass) || (!n.correctable && !explicitTarget);
         if (skip) {
             r.amount = 0.0;
@@ -238,6 +302,21 @@ CorrectionCurve buildCorrectionCurve(const Analysis& A, const PitchEdit& E, cons
     }
     if (spans.empty()) return curve;
 
+    if (!doubleStops.empty()) {
+        curve.doubleStopMainCents.assign(static_cast<size_t>(T), 0.0f);
+        curve.doubleStopSecondCents.assign(static_cast<size_t>(T), 0.0f);
+        for (const auto& d : doubleStops) {
+            // Glide in from the played pitch; the renderer returns each partial to its recorded
+            // phase at the note's end.
+            const int ramp = std::max(1, std::min(framesForMs(A, kDoubleStopRampMs), (d.last - d.first) / 4));
+            for (int f = d.first; f < d.last; ++f) {
+                const double env = f - d.first < ramp ? smoothStep((f - d.first + 1.0) / (ramp + 1.0)) : 1.0;
+                curve.doubleStopMainCents[static_cast<size_t>(f)] = static_cast<float>(env * d.mainShift);
+                curve.doubleStopSecondCents[static_cast<size_t>(f)] = static_cast<float>(env * d.secondShift);
+            }
+        }
+    }
+
     const auto baseT = buildTrack(A, S, spans, base, 0.0);
     const auto vibT = buildTrack(A, S, spans, vib, 1.0);
     const auto driftT = buildTrack(A, S, spans, drift, 0.0);
@@ -247,7 +326,7 @@ CorrectionCurve buildCorrectionCurve(const Analysis& A, const PitchEdit& E, cons
         double s = baseT[static_cast<size_t>(t)];
         const int o = owner[static_cast<size_t>(t)];
         const double c = t < static_cast<int>(A.centerCents.size()) ? A.centerCents[static_cast<size_t>(t)] : NAN;
-        if (o >= 0 && !std::isnan(c)) {
+        if (o >= 0 && !std::isnan(c) && !curve.notes[static_cast<size_t>(o)].doubleStop) {
             const double centre = A.notes[static_cast<size_t>(o)].centerCents;
             // Drift is only flattened on the stable part of the note, never across transitions.
             const double wd = std::clamp((50.0 - std::abs(c - centre)) / 15.0, 0.0, 1.0);
@@ -263,12 +342,41 @@ CorrectionCurve buildCorrectionCurve(const Analysis& A, const PitchEdit& E, cons
     return curve;
 }
 
+namespace {
+/// Adds the shifts of double stops moved note by note to a pitch curve. Either measurement can
+/// follow either string, so each frame takes the shift of the note it lies nearer to.
+void addDoubleStopShifts(const Analysis& A, const CorrectionCurve& curve, std::vector<float>& out) {
+    if (curve.doubleStopMainCents.empty() && curve.doubleStopSecondCents.empty()) return;
+    auto at = [](const std::vector<float>& v, size_t t) { return t < v.size() ? v[t] : 0.0f; };
+    for (const auto& n : A.notes) {
+        if (!n.isDoubleStop()) continue;
+        int f0, f1;
+        detail::framesOf(A, n.start, n.end, f0, f1);
+        for (int f = std::max(0, f0); f < f1 && f < static_cast<int>(out.size()); ++f) {
+            const size_t t = static_cast<size_t>(f);
+            const float p = out[t];
+            if (std::isnan(p)) continue;
+            const bool nearSecond = std::abs(p - n.secondCents) < std::abs(p - n.centerCents);
+            out[t] = p + (nearSecond ? at(curve.doubleStopSecondCents, t) : at(curve.doubleStopMainCents, t));
+        }
+    }
+}
+}  // namespace
+
 std::vector<float> correctedPitchCurve(const Analysis& A, const CorrectionCurve& curve) {
     std::vector<float> out(A.frames.size(), kNoPitch);
     for (size_t t = 0; t < A.frames.size(); ++t) {
         const float p = A.frameCents(t);
         if (!std::isnan(p)) out[t] = p + (t < curve.shiftCents.size() ? curve.shiftCents[t] : 0.0f);
     }
+    addDoubleStopShifts(A, curve, out);
+    return out;
+}
+
+std::vector<float> correctedSecondPitchCurve(const Analysis& A, const CorrectionCurve& curve) {
+    std::vector<float> out(A.frames.size(), kNoPitch);
+    for (size_t t = 0; t < A.frames.size() && t < A.secondCents.size(); ++t) out[t] = A.secondCents[t];
+    addDoubleStopShifts(A, curve, out);
     return out;
 }
 

@@ -176,6 +176,7 @@ Analysis analyze(const float* const* channels, int numChannels, SampleIndex numS
     if (settings.detectDoubleStops) {
         detail::rejectRingingStrings(A, secondLevel, settings);
         detail::absorbTransitionOverlaps(A, settings);
+        detail::refineSecondPitches(mono.data(), numSamples, A, settings);
     }
     if (progress) progress(1.0);
     return A;

@@ -251,6 +251,57 @@ void synthetic() {
         std::printf("  inside the double stop the audio is the source delayed by %.2f ms, residual %.1f dB\n",
                     1000.0 * u.delaySamples / take.sampleRate, u.residualDb);
         printArtefacts(r, take.sampleRate);
+
+        // Each string on its own (heavy vibrato on both).
+        header("Double stop (G4 + D5, 30 c vibrato on each string): one string moved, then both");
+        auto heavy = [&](double lower, double upperCents) {
+            auto lineV = [&](double start, double duration, double cents) {
+                SynthNote n = line(start, duration, cents);
+                n.vibratoDepth = 30.0;
+                return n;
+            };
+            auto m = synthViolin({lineV(0.1, 0.5, 7120), lineV(0.62, 0.8, lower), lineV(1.44, 0.5, 7180)}, 2.2, room);
+            const auto u2 = synthViolin({lineV(0.62, 0.8, upperCents)}, 2.2, other);
+            for (size_t i = 0; i < m.channels[0].size(); ++i) m.channels[0][i] += u2.channels[0][i];
+            return fromSynth("double-heavy", m);
+        };
+        const auto heavyTake = heavy(6700, 7402);
+        const auto ah = analyzeMono(heavyTake.mono().data(), static_cast<SampleIndex>(heavyTake.channels[0].size()), heavyTake.sampleRate);
+        if (ah.notes.size() == 3 && ah.notes[1].isDoubleStop()) {
+            const Note& d = ah.notes[1];
+            const bool mainIsLower = d.centerCents < d.secondCents;
+            const double cases[][2] = {{-20, 0}, {0, 15}, {12, -12}};  // (upper, lower)
+            for (const auto& c : cases) {
+                PitchEdit e = editOnly();
+                NoteEdit ne;
+                ne.start = d.start;
+                ne.end = d.end;
+                const double mainShift = mainIsLower ? c[1] : c[0], secondShift = mainIsLower ? c[0] : c[1];
+                if (mainShift != 0.0) ne.targetCents = d.centerCents + mainShift;
+                if (secondShift != 0.0) ne.secondTargetCents = d.secondCents + secondShift;
+                ne.amount = 1.0;
+                e.noteEdits.push_back(ne);
+                const auto rr = run(heavyTake, ah, e);
+                const SampleIndex mid = (d.start + d.end) / 2;
+                double lo = NAN, hi = NAN;
+                for (const auto& n : rr.after.notes)
+                    if (n.start <= mid && n.end > mid && n.isDoubleStop()) {
+                        lo = std::min(n.centerCents, n.secondCents);
+                        hi = std::max(n.centerCents, n.secondCents);
+                    }
+                const double lo0 = std::min(d.centerCents, d.secondCents), hi0 = std::max(d.centerCents, d.secondCents);
+                double outside = 0.0;
+                for (size_t i = 0; i < rr.source.size(); ++i)
+                    if (static_cast<SampleIndex>(i) < d.start || static_cast<SampleIndex>(i) >= d.end)
+                        outside = std::max(outside, static_cast<double>(std::abs(rr.render[i] - rr.source[i])));
+                std::printf("  upper %+.0f c, lower %+.0f c requested: upper moved %+.1f c, lower %+.1f c (re-analysed); outside the "
+                            "double stop max change %.1g; worst high-band burst %+.1f dB\n",
+                            c[0], c[1], hi - hi0, lo - lo0, outside,
+                            quality::worstHighBandBurstDb(rr.source, rr.render, heavyTake.sampleRate));
+            }
+        } else {
+            std::printf("  double stop not detected\n");
+        }
     }
 }
 
