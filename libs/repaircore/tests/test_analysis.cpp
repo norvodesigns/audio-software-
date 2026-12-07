@@ -1,0 +1,114 @@
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/catch_approx.hpp>
+
+#include <map>
+
+#include "TestSignals.h"
+#include "repaircore/repaircore.h"
+
+using namespace repaircore;
+using namespace repaircore::test;
+using Catch::Approx;
+
+namespace {
+constexpr double sr = 48000.0;
+
+std::vector<float> whiteNoise(size_t n, double rms, unsigned seed) {
+    tools::Rng rng(seed);
+    std::vector<float> v(n);
+    for (auto& x : v) x = static_cast<float>(rms * rng.gauss());
+    return v;
+}
+}  // namespace
+
+TEST_CASE("Room tone of steady noise is its level", "[analysis]") {
+    const double rms = 0.001;  // -60 dBFS
+    const auto noise = whiteNoise(static_cast<size_t>(10 * sr), rms, 1);
+    const auto a = analyse(noise.data(), static_cast<SampleIndex>(noise.size()), sr);
+    const double expected = 20.0 * std::log10(rms);
+    for (double hz : {100.0, 1000.0, 5000.0, 15000.0}) CHECK(a.roomTone.levelAt(hz) == Approx(expected).margin(1.0));
+    CHECK(a.events.empty());
+
+    const float* ch[1] = {noise.data()};
+    const auto learned = estimateNoiseProfile(ch, 1, static_cast<SampleIndex>(sr), sr);
+    for (double hz : {100.0, 1000.0, 5000.0, 15000.0}) CHECK(learned.levelAt(hz) == Approx(expected).margin(1.0));
+    // Shorter than a frame still works.
+    const auto tiny = estimateNoiseProfile(ch, 1, 1000, sr);
+    CHECK(tiny.levelAt(1000.0) == Approx(expected).margin(3.0));
+}
+
+TEST_CASE("Room tone under music is the noise, not the music", "[analysis]") {
+    auto music = violinPhrase(sr, 12.0, 21);
+    tools::Rng rng(22);
+    const auto noise = tools::roomNoise(sr, music.size(), rng);
+    const double g = std::pow(10.0, -60.0 / 20.0);
+    for (size_t i = 0; i < music.size(); ++i) music[i] += static_cast<float>(g * noise[i]);
+    const auto a = analyse(music.data(), static_cast<SampleIndex>(music.size()), sr);
+
+    std::vector<float> scaled(noise.size());
+    for (size_t i = 0; i < noise.size(); ++i) scaled[i] = static_cast<float>(g * noise[i]);
+    const float* ch[1] = {scaled.data()};
+    const auto truth = estimateNoiseProfile(ch, 1, static_cast<SampleIndex>(scaled.size()), sr);
+    for (double hz : {300.0, 1000.0, 3000.0, 8000.0}) {
+        INFO(hz << " Hz: found " << a.roomTone.levelAt(hz) << " dB, truth " << truth.levelAt(hz) << " dB");
+        CHECK(a.roomTone.levelAt(hz) == Approx(truth.levelAt(hz)).margin(3.0));
+    }
+}
+
+TEST_CASE("Clean playing has no noises to repair", "[analysis][detect]") {
+    for (unsigned seed : {31u, 32u, 33u}) {
+        auto music = violinPhrase(sr, 15.0, seed);
+        tools::Rng rng(seed + 7);
+        const auto noise = tools::roomNoise(sr, music.size(), rng);
+        for (size_t i = 0; i < music.size(); ++i) music[i] += static_cast<float>(0.0005 * noise[i]);
+        const auto a = analyse(music.data(), static_cast<SampleIndex>(music.size()), sr);
+        for (const auto& e : a.events) UNSCOPED_INFO(toString(e.kind) << " at " << e.range.start / sr << " s, " << e.levelDb << " dB");
+        CHECK(a.events.size() <= 1);
+    }
+}
+
+TEST_CASE("Noises are found and named", "[analysis][detect]") {
+    auto music = violinPhrase(sr, 26.0, 41, 3, 1.2);
+    tools::Rng nrng(42);
+    const auto room = tools::roomNoise(sr, music.size(), nrng);
+    for (size_t i = 0; i < music.size(); ++i) music[i] += static_cast<float>(0.0005 * room[i]);
+
+    struct Planted { EventKind kind; double at; std::vector<float> sound; double gain; };
+    tools::Rng rng(43);
+    std::vector<Planted> planted = {
+        {EventKind::pageTurn, 2.0, tools::pageTurn(sr, 0.7, rng), 0.012},
+        {EventKind::click, 5.03, tools::bowClick(sr, rng), 0.12},
+        {EventKind::creak, 8.0, tools::chairCreak(sr, 0.45, rng), 0.01},
+        {EventKind::breath, 11.0, tools::breath(sr, 0.6, rng), 0.006},
+        {EventKind::cough, 14.0, tools::cough(sr, rng), 0.08},
+        {EventKind::rumble, 17.0, tools::rumble(sr, 2.0, rng), 0.02},
+        {EventKind::click, 21.37, tools::bowClick(sr, rng), 0.1},
+        {EventKind::pageTurn, 23.5, tools::pageTurn(sr, 0.9, rng), 0.01},
+    };
+    for (const auto& p : planted) tools::addScaled(music, static_cast<SampleIndex>(p.at * sr), p.sound, p.gain);
+
+    const auto a = analyse(music.data(), static_cast<SampleIndex>(music.size()), sr);
+    for (const auto& e : a.events)
+        UNSCOPED_INFO("found " << toString(e.kind) << " " << e.range.start / sr << "-" << e.range.end / sr << " s, " << e.levelDb << " dB");
+
+    int found = 0, named = 0;
+    for (const auto& p : planted) {
+        const SampleRange truth{static_cast<SampleIndex>(p.at * sr), static_cast<SampleIndex>(p.at * sr) + static_cast<SampleIndex>(p.sound.size())};
+        const DetectedEvent* hit = nullptr;
+        for (const auto& e : a.events)
+            if (e.range.overlaps(truth)) hit = &e;
+        UNSCOPED_INFO(toString(p.kind) << " at " << p.at << " s: " << (hit ? toString(hit->kind) : "missed"));
+        if (hit) {
+            ++found;
+            if (hit->kind == p.kind) ++named;
+            // Breaths and creaks fade in and out over 50-100 ms; their faint ends may be left out.
+            const bool fades = p.kind == EventKind::breath || p.kind == EventKind::creak;
+            const auto slack = static_cast<SampleIndex>((fades ? 0.1 : 0.03) * sr);
+            CHECK(hit->range.start <= truth.start + slack);
+            CHECK(hit->range.end >= truth.end - slack);
+        }
+    }
+    CHECK(found >= 7);
+    CHECK(named >= 6);
+    CHECK(a.events.size() <= planted.size() + 1);
+}
