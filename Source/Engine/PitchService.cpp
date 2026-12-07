@@ -17,7 +17,7 @@ namespace
     {
         if (! p.enabled || p.edits.isEmpty())
             return true;
-        if (p.renderedEditsHash != PitchState::hashEdits (p.edits))
+        if (p.renderedEditsHash != p.currentHash())
             return false;
         // renderedSource 0 with a matching hash: the edits change nothing audible.
         return p.renderedSource == 0 || sources.getReader (p.renderedSource) != nullptr;
@@ -98,7 +98,9 @@ PitchService::State PitchService::getState (Uid source) const
     if (auto it = entries.find (source); it != entries.end())
     {
         const auto& e = it->second;
-        if (e.analyseJob != nullptr && ! e.analyseJob->isFinished())
+        // Cleared only once the result is stored on the message thread, so there's no moment
+        // between the worker finishing and the result arriving that reads as notAnalysed.
+        if (e.analyseJob != nullptr)
             return State::analysing;
         if (e.error.isNotEmpty())
             return State::failed;
@@ -226,13 +228,23 @@ std::shared_ptr<Job> PitchService::analyse (Uid source, Instrument instrument, s
         return juce::Result::ok();
     };
 
-    auto finished = [weak = juce::WeakReference<PitchService> (this), gen = generation, source, file, result, done] (juce::Result r)
+    const auto ticket = ++e.analyseTicket;
+    auto finished = [weak = juce::WeakReference<PitchService> (this), gen = generation, source, file, result, done, ticket] (juce::Result r)
     {
         auto* self = weak.get();
         if (self == nullptr || self->generation != gen || self->session == nullptr)
             return;
 
         auto& entry = self->entries[source];
+        if (entry.analyseTicket != ticket)
+        {
+            // Replaced by a newer analyse() call, which will publish its own result.
+            if (done)
+                done (r.wasOk() ? juce::Result::fail (cancelledMessage) : r);
+            return;
+        }
+
+        entry.analyseJob = nullptr;
         if (r.wasOk())
         {
             entry.analysis = *result;
@@ -283,7 +295,7 @@ std::shared_ptr<const pitchcore::Analysis> PitchService::getAnalysis (Uid source
     {
         // Written by an older pitchcore, so it lacks what analysis finds now (e.g. double stops).
         // Analyse again in the background; the edits stay, as they're keyed by sample range.
-        if (e.analyseJob == nullptr || e.analyseJob->isFinished())
+        if (e.analyseJob == nullptr)
             analyse (source);
         return nullptr;
     }
@@ -339,6 +351,16 @@ void PitchService::valueTreePropertyChanged (juce::ValueTree& tree, const juce::
 {
     if (tree.hasType (ids::PITCH) && (property == ids::enabled || property == ids::edits))
         scheduleRender (static_cast<juce::int64> (tree.getParent()[ids::uid]));
+
+    // Correction is applied over the repaired audio: a new repair render (or the A/B switch)
+    // changes the input.
+    if (tree.hasType (ids::REPAIR) && (property == ids::renderedSource || property == ids::edits))
+        if (const auto source = static_cast<Uid> (static_cast<juce::int64> (tree.getParent()[ids::uid]));
+            session != nullptr && session->getPitchState (source).enabled)
+            scheduleRender (source);
+
+    if (property == ids::compareOriginal && tree == session->getState())
+        scheduleAllRenders();
 }
 
 void PitchService::scheduleRender (Uid source)
@@ -426,7 +448,7 @@ void PitchService::startRender (Uid source)
         return;
     }
 
-    const auto hash = PitchState::hashEdits (p.edits);
+    const auto hash = p.currentHash();
     if (reuseExistingRender (source, hash))
     {
         finishRenderWaiters (source, juce::Result::ok());
@@ -443,7 +465,7 @@ void PitchService::startRender (Uid source)
     if (analysis == nullptr)
     {
         // Never analysed, or the cache was deleted: analyse first (that schedules the render).
-        if (e.analyseJob == nullptr || e.analyseJob->isFinished())
+        if (e.analyseJob == nullptr)
             analyse (source);
         return;
     }
@@ -465,6 +487,26 @@ void PitchService::startRender (Uid source)
     auto reader = sources.getReader (source);
     if (reader == nullptr)
         return fail ("The audio file is missing: " + src.file);
+
+    if (p.inputKey.isNotEmpty())
+    {
+        // Correct the repaired audio. Until its render lands, wait: RepairService's new render
+        // (a change of the REPAIR node) schedules this one again.
+        const auto repair = session->getRepairState (source);
+        auto repaired = repair.renderIsCurrent() ? sources.getReader (repair.renderedSource) : nullptr;
+        if (repaired == nullptr)
+        {
+            if (repair.renderedEditsHash == RepairState::hashEdits (repair.edits) && repair.renderedSource == 0)
+                repaired = reader; // the repairs change nothing audible
+            else
+            {
+                e.renderPending = false;
+                sendChangeMessage();
+                return;
+            }
+        }
+        reader = repaired;
+    }
 
     const auto stem = juce::File::createLegalFileName (juce::File::createFileWithoutCheckingPath (src.file).getFileNameWithoutExtension());
     const auto out = renderFolder().getNonexistentChildFile (stem + " pitch " + hash.substring (0, 8), ".wav", false);
@@ -558,7 +600,7 @@ void PitchService::startRender (Uid source)
         if (r.wasOk() && *nothingToRender)
         {
             // The original is the result: playback keeps using it.
-            if (PitchState::hashEdits (self->session->getPitchState (source).edits) == hash)
+            if (self->session->getPitchState (source).currentHash() == hash)
             {
                 self->setPitchCacheProperty (source, ids::renderedSource, 0);
                 self->setPitchCacheProperty (source, ids::renderedEditsHash, hash);
@@ -583,7 +625,7 @@ void PitchService::startRender (Uid source)
             self->session->getSourcesTree().appendChild (s, nullptr);
 
             // The edits may have moved on while this was rendering; it stays cached for undo either way.
-            if (PitchState::hashEdits (self->session->getPitchState (source).edits) == hash)
+            if (self->session->getPitchState (source).currentHash() == hash)
             {
                 self->setPitchCacheProperty (source, ids::renderedSource, uid);
                 self->setPitchCacheProperty (source, ids::renderedEditsHash, hash);

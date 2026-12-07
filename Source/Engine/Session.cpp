@@ -25,6 +25,7 @@ namespace
         auto copy = state.createCopy();
         copy.removeChild (copy.getChildWithName (ids::UI_STATE), nullptr);
         copy.removeProperty (ids::nextUid, nullptr); // allocation alone isn't a user-visible change
+        copy.removeProperty (ids::compareOriginal, nullptr); // transient A/B switch
         return juce::String (copy.toXmlString().hashCode64());
     }
 }
@@ -174,6 +175,7 @@ juce::Result Session::saveAs (const juce::File& newFile)
     auto xml = state.createXml();
     if (xml == nullptr)
         return juce::Result::fail ("Could not serialise the session.");
+    xml->removeAttribute (ids::compareOriginal.toString()); // transient A/B switch
 
     if (auto r = newFile.getParentDirectory().createDirectory(); r.failed())
         return r;
@@ -336,7 +338,44 @@ PitchState PitchState::fromTree (const juce::ValueTree& t)
 
 PitchState Session::getPitchState (Uid source) const
 {
-    return PitchState::fromTree (findSource (source).getChildWithName (ids::PITCH));
+    const auto src = findSource (source);
+    auto p = PitchState::fromTree (src.getChildWithName (ids::PITCH));
+    if (! isComparingOriginal())
+        if (const auto r = RepairState::fromTree (src.getChildWithName (ids::REPAIR)); r.hasEdits())
+            p.inputKey = RepairState::hashEdits (r.edits);
+    return p;
+}
+
+RepairState RepairState::fromTree (const juce::ValueTree& t)
+{
+    RepairState r;
+    if (! t.isValid())
+        return r;
+    r.edits = t[ids::edits].toString();
+    r.ignored = t[ids::ignored].toString();
+    r.analysisFile = t[ids::analysisFile].toString();
+    r.analysisVersion = static_cast<int> (t.getProperty (ids::analysisVersion, 1));
+    r.renderedSource = static_cast<juce::int64> (t.getProperty (ids::renderedSource, 0));
+    r.renderedEditsHash = t[ids::renderedEditsHash].toString();
+    return r;
+}
+
+RepairState Session::getRepairState (Uid source) const
+{
+    return RepairState::fromTree (findSource (source).getChildWithName (ids::REPAIR));
+}
+
+void Session::setComparingOriginal (bool compare)
+{
+    if (compare)
+        state.setProperty (ids::compareOriginal, true, nullptr);
+    else
+        state.removeProperty (ids::compareOriginal, nullptr);
+}
+
+bool Session::isComparingOriginal() const
+{
+    return static_cast<bool> (state.getProperty (ids::compareOriginal, false));
 }
 
 } // namespace fermata

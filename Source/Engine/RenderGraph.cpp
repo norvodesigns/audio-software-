@@ -75,12 +75,23 @@ std::unique_ptr<RenderGraph> buildRenderGraph (const Session& session, SourceMan
             if (cd.lane != playLane || cd.muted || cd.length <= 0)
                 continue;
 
-            // Pitch-corrected audio replaces the original while correction is enabled and the
-            // render matches the current edits (until a re-render lands, the original plays).
+            // Processed audio replaces the original once its render matches the current edits
+            // (until a re-render lands, the previous stage plays): pitch correction (which is
+            // applied over the repairs), else the repairs alone, else the original. While
+            // comparing with the original, repairs are left out (and pitch uses its render of
+            // the unrepaired audio).
             auto sourceUid = cd.source;
-            if (const auto pitch = session.getPitchState (cd.source); pitch.enabled && pitch.renderIsCurrent())
-                if (sources.getReader (pitch.renderedSource) != nullptr)
-                    sourceUid = pitch.renderedSource;
+            if (const auto pitch = session.getPitchState (cd.source);
+                pitch.enabled && pitch.renderIsCurrent() && sources.getReader (pitch.renderedSource) != nullptr)
+            {
+                sourceUid = pitch.renderedSource;
+            }
+            else if (const auto repair = session.getRepairState (cd.source);
+                     ! session.isComparingOriginal() && repair.renderIsCurrent()
+                     && sources.getReader (repair.renderedSource) != nullptr)
+            {
+                sourceUid = repair.renderedSource;
+            }
 
             auto reader = sources.getReader (sourceUid);
             if (reader == nullptr)

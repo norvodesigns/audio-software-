@@ -90,6 +90,11 @@ TEST_CASE ("Pitch correction: analyse a take, correct it, play the corrected aud
         FAIL (analysed->getErrorMessage());
     REQUIRE (job != nullptr);
     CHECK (pitch.getState (source) == PitchService::State::analysing);
+    // Between the worker finishing and the result arriving on the message thread, it is still
+    // analysing (not notAnalysed, which would make the Pitch page start a second analysis).
+    for (int i = 0; i < 2000 && ! job->isFinished(); ++i)
+        juce::Thread::sleep (5);
+    CHECK (pitch.getState (source) == PitchService::State::analysing);
     REQUIRE (pumpUntil ([&] { return analysed.has_value(); }));
     REQUIRE (analysed->wasOk());
     CHECK (pitch.getState (source) == PitchService::State::analysed);
