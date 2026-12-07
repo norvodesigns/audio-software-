@@ -8,6 +8,7 @@
 #include "Engine/Workspace.h"
 #include "../Model/CompModel.h"
 #include "../Model/PitchModel.h"
+#include "../Model/PracticeModel.h"
 
 namespace fermata::ui
 {
@@ -47,11 +48,18 @@ namespace fermata::ui
         correction; each change is one undo step through PitchService::setEdit. Tuning, key and
         reference A are kept for the session in UI_STATE and copied into every edit.
 
+    How the Practice workspace maps onto it (WorkspaceShellModelPractice.cpp):
+      - The score and the reports are PracticeService's. Practice takes are the session's takes,
+        newest first, each analysed from its source on the first track that has it.
+      - A note's judgement is its latest performance in the take shown; listening back plays
+        that take's lane (an audition, like the Comp page's) from the note or the bars.
+
     Message thread only.
 */
 class WorkspaceShellModel : public ShellModel,
                             public CompModel,
                             public PitchModel,
+                            public PracticeModel,
                             private juce::ChangeListener,
                             private juce::ValueTree::Listener
 {
@@ -127,6 +135,7 @@ public:
 
     CompModel* getComp() override { return this; }
     PitchModel* getPitchModel() override { return this; }
+    PracticeModel* getPracticeModel() override { return this; }
 
     // Mixer: one strip per track, then the master
     int getNumStrips() const override;
@@ -193,6 +202,32 @@ public:
     void setCorrectionDefaults (const NoteCorrection&) override;
     bool isCorrectionOn (juce::Range<juce::int64>) const override;
     void setCorrectionOn (juce::Range<juce::int64>, bool) override;
+
+    // Practice (PracticeModel)
+    juce::uint32 getPracticeVersion() const override { return practiceVersion; }
+    PracticeStatus getPracticeStatus() const override;
+    juce::String getPracticeError() const override;
+    juce::Result importScore (const juce::File&) override;
+    juce::String getScoreTitle() const override;
+    juce::String getScoreFileName() const override;
+    int getScorePageCount() const override;
+    std::vector<ScoreMeasureView> getScoreMeasures() const override;
+    std::vector<ScoreNoteView> getScoreNotes() const override;
+    int getNumPracticeTakes() const override;
+    juce::String getPracticeTakeName (int) const override;
+    int getPracticeTake() const override;
+    void setPracticeTake (int) override;
+    void analysePracticeTake() override;
+    float getPracticeProgress() const override;
+    PracticeSummaryView getPracticeSummary() const override;
+    std::vector<PracticeFindingView> getPracticeFindings() const override;
+    juce::String getCoachingText() const override;
+    double getPracticeReferenceHz() const override;
+    void setPracticeReferenceHz (double) override;
+    juce::Range<juce::int64> getScoreNoteAudio (int scoreNote) const override;
+    juce::Range<juce::int64> getBarsAudio (int fromMeasure, int toMeasure) const override;
+    void playPracticeTake (juce::int64 start, juce::int64 loopEnd) override;
+    void endPracticePlayback() override;
 
     /** Shows an engine error to the user. Replaceable for tests. */
     std::function<void (const juce::String& title, const juce::String& message)> showError;
@@ -296,6 +331,18 @@ private:
     juce::ValueTree pitchSettingsNode (bool create) const;
     bool isPitchSettingsNode (const juce::ValueTree&) const;
 
+    // Practice
+    struct PracticeTake
+    {
+        int take = 0;
+        Uid track = 0, source = 0;
+        std::vector<ClipData> clips;   // the take's clips on that track's take lanes
+    };
+
+    std::vector<PracticeTake> practiceTakes() const;   // newest first
+    std::optional<PracticeTake> shownPracticeTake() const;
+    juce::Range<juce::int64> toTimeline (const PracticeTake&, juce::int64 sourceStart, juce::int64 sourceEnd) const;
+
     Workspace& workspace;
     juce::ValueTree attachedState;
     juce::uint32 structureVersion = 1;
@@ -322,6 +369,13 @@ private:
     Uid pitchTrack = 0;   // 0 = the comp track
     mutable std::map<Uid, std::shared_ptr<PitchCache>> pitchCaches;
     std::vector<std::shared_ptr<Job>> pitchJobs;
+
+    juce::uint32 practiceVersion = 1;
+    int practiceTakeChoice = 0;   // a take number, 0 = the newest
+    bool practicePlayback = false; // playPracticeTake set the audition and loop
+    std::shared_ptr<Job> practiceJob;
+    std::map<Uid, juce::String> practiceErrors;
+    std::shared_ptr<int> lifetime = std::make_shared<int> (0);   // callbacks check it is still here
 
     std::unique_ptr<EditOps::Gesture> gesture;
     EditOps* gestureOps = nullptr;

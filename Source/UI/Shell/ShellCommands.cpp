@@ -2,6 +2,7 @@
 #include "MainShell.h"
 #include "CompPage.h"
 #include "PitchPage.h"
+#include "PracticePage.h"
 #include "InputMenus.h"
 #include "../Model/AudioMath.h"
 
@@ -22,6 +23,15 @@ namespace
     }
 
     const juce::String audioFilePatterns ("*.wav;*.wave;*.aif;*.aiff;*.flac;*.mp3;*.ogg");
+
+    /** Cmd+0 is Practice, Cmd+1 to 5 the session workspaces, matching the header from left to right. */
+    int workspaceFor (juce::CommandID id)
+    {
+        if (id == CommandIDs::showPractice)
+            return HeaderBar::practice;
+
+        return HeaderBar::record + (int) (id - CommandIDs::showRecord);
+    }
 }
 
 ShellCommands::ShellCommands (MainShell& s, ShellModel& m) : shell (s), model (m)
@@ -43,7 +53,7 @@ void ShellCommands::getAllCommands (juce::Array<juce::CommandID>& ids)
                     CommandIDs::importAudio, CommandIDs::exportMix, CommandIDs::audioSettings,
                     CommandIDs::undo, CommandIDs::redo, CommandIDs::addMarker,
                     CommandIDs::playStop, CommandIDs::record, CommandIDs::goToStart, CommandIDs::toggleLoop,
-                    CommandIDs::showRecord, CommandIDs::showComp, CommandIDs::showEdit, CommandIDs::showPitch, CommandIDs::showMix,
+                    CommandIDs::showPractice, CommandIDs::showRecord, CommandIDs::showComp, CommandIDs::showEdit, CommandIDs::showPitch, CommandIDs::showMix,
                     CommandIDs::selectAllNotes });
 
     for (int id = CommandIDs::hearComp; id <= CommandIDs::hearTake9; ++id)
@@ -140,16 +150,17 @@ void ShellCommands::getCommandInfo (juce::CommandID id, juce::ApplicationCommand
             info.setTicked (t.looping);
             break;
 
+        case CommandIDs::showPractice:
         case CommandIDs::showRecord:
         case CommandIDs::showComp:
         case CommandIDs::showEdit:
         case CommandIDs::showPitch:
         case CommandIDs::showMix:
         {
-            static const char* names[] = { "Record", "Comp", "Edit", "Pitch", "Mix" };
-            const auto index = (int) (id - CommandIDs::showRecord);
+            static const char* names[] = { "Practice", "Record", "Comp", "Edit", "Pitch", "Mix" };
+            const auto index = workspaceFor (id);
             info.setInfo (names[index], "Shows the " + juce::String (names[index]) + " workspace", "View", 0);
-            info.addDefaultKeypress ('1' + index, cmd);
+            info.addDefaultKeypress ('0' + index, cmd);
             info.setTicked (shell.getWorkspace() == index);
             break;
         }
@@ -213,6 +224,14 @@ bool ShellCommands::perform (const InvocationInfo& info)
                 if (auto* comp = shell.getCompPage(); comp != nullptr && comp->handlePlayStop())
                     break;
 
+            // On the Practice page, Space plays the take shown against the score.
+            if (shell.getWorkspace() == HeaderBar::practice)
+                if (auto* practicePage = shell.getPracticePage())
+                {
+                    practicePage->togglePlayback();
+                    break;
+                }
+
             const auto t = model.getTransportState();
             transport (t.playing || t.recording ? TransportCommand::stop : TransportCommand::play);
             break;
@@ -222,12 +241,13 @@ bool ShellCommands::perform (const InvocationInfo& info)
         case CommandIDs::goToStart:  transport (TransportCommand::goToStart); break;
         case CommandIDs::toggleLoop: transport (TransportCommand::toggleLoop); break;
 
+        case CommandIDs::showPractice:
         case CommandIDs::showRecord:
         case CommandIDs::showComp:
         case CommandIDs::showEdit:
         case CommandIDs::showPitch:
         case CommandIDs::showMix:
-            shell.setWorkspace ((int) (info.commandID - CommandIDs::showRecord));
+            shell.setWorkspace (workspaceFor (info.commandID));
             break;
 
         case CommandIDs::selectAllNotes:
@@ -352,6 +372,9 @@ juce::PopupMenu ShellCommands::transportMenu()
 juce::PopupMenu ShellCommands::viewMenu()
 {
     juce::PopupMenu m;
+    m.addCommandItem (&manager, CommandIDs::showPractice);
+    m.addSeparator();
+
     for (auto id : { CommandIDs::showRecord, CommandIDs::showComp, CommandIDs::showEdit, CommandIDs::showPitch, CommandIDs::showMix })
         m.addCommandItem (&manager, id);
     return m;

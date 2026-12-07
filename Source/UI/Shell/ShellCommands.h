@@ -34,6 +34,7 @@ namespace CommandIDs
         showEdit,
         showPitch,
         showMix,
+        showPractice,
 
         hearComp = 0x2400,   // Comp workspace: 0 hears the comp, 1 to 9 the take in that row
         hearTake1,
@@ -63,6 +64,12 @@ public:
 
     /** Call when undo history or transport state may have changed, so menus show current names. */
     void refreshCommandStatus();
+
+    /** Saves first (asking where, for an untitled session), then runs `then` if that worked. */
+    void saveSessionThen (std::function<void()> then) { saveSession (std::move (then)); }
+
+    /** Shows a failed result as a warning; does nothing when it succeeded. */
+    void showProblem (const juce::String& title, const juce::Result& result) { report (title, result); }
 
     // ApplicationCommandTarget
     juce::ApplicationCommandTarget* getNextCommandTarget() override { return nullptr; }

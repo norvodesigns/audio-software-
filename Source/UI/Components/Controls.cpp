@@ -101,6 +101,18 @@ void SegmentedControl::setItemTooltip (int index, const juce::String& tip)
         s->setTooltip (tip);
 }
 
+void SegmentedControl::setDividerAfter (int index)
+{
+    dividerAfter = index;
+    resized();
+    repaint();
+}
+
+int SegmentedControl::gapAfter (int index) const noexcept
+{
+    return index == dividerAfter ? 4 + 1 + 4 : 2;
+}
+
 void SegmentedControl::setSelectedIndex (int index, juce::NotificationType notification)
 {
     if (! juce::isPositiveAndBelow (index, segments.size()))
@@ -118,8 +130,8 @@ int SegmentedControl::getIdealWidth() const
 {
     int w = 8;
 
-    for (auto* s : segments)
-        w += s->getIdealWidth() + 2;
+    for (int i = 0; i < segments.size(); ++i)
+        w += segments[i]->getIdealWidth() + (i + 1 < segments.size() ? gapAfter (i) : 2);
 
     return w;
 }
@@ -132,6 +144,14 @@ void SegmentedControl::paint (juce::Graphics& g)
     g.fillRoundedRectangle (r, corner);
     g.setColour (palette::line);
     g.drawRoundedRectangle (r, corner, 1.0f);
+
+    if (auto* before = segments[dividerAfter]; before != nullptr && dividerAfter + 1 < segments.size())
+    {
+        const auto x = (float) before->getRight() + 4.0f;
+        const auto cy = r.getCentreY();
+        g.setColour (palette::lineStrong);
+        g.fillRect (juce::Rectangle<float> (x, cy - 9.0f, 1.0f, 18.0f));
+    }
 }
 
 void SegmentedControl::resized()
@@ -140,10 +160,12 @@ void SegmentedControl::resized()
     const auto ideal = getIdealWidth() - 8;
     const auto stretch = ideal > 0 ? juce::jmax (1.0f, (float) r.getWidth() / (float) ideal) : 1.0f;
 
-    for (auto* s : segments)
+    for (int i = 0; i < segments.size(); ++i)
     {
-        r.removeFromLeft (s == segments.getFirst() ? 0 : 2);
-        s->setBounds (r.removeFromLeft (juce::roundToInt ((float) s->getIdealWidth() * stretch)));
+        if (i > 0)
+            r.removeFromLeft (gapAfter (i - 1));
+
+        segments[i]->setBounds (r.removeFromLeft (juce::roundToInt ((float) segments[i]->getIdealWidth() * stretch)));
     }
 }
 

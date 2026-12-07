@@ -10,11 +10,12 @@ namespace fermata::ui
 
 class CompPage;
 class PitchPage;
+class PracticePage;
 
 /** The whole window: header with workspace switcher, and one page per workspace.
 
     Commands (menus and keys) live in ShellCommands: Space play/stop, R record, Home go to
-    start, L loop, Cmd+1..5 workspaces, Cmd+Z undo, Cmd+S save and so on. On macOS they form
+    start, L loop, Cmd+0 Practice and Cmd+1..5 the session workspaces, Cmd+Z undo, Cmd+S save and so on. On macOS they form
     the native menu bar; everywhere, clicking the session name in the header opens them.
 */
 class MainShell : public juce::Component,
@@ -33,6 +34,7 @@ public:
     ShellCommands& getCommands() noexcept { return *commands; }
     CompPage* getCompPage() const;
     PitchPage* getPitchPage() const;
+    PracticePage* getPracticePage() const;
 
     void paint (juce::Graphics&) override;
     void resized() override;

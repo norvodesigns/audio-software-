@@ -21,6 +21,11 @@ public:
     void setItems (const juce::StringArray& items);
     void setItemDot (int index, juce::Colour);           // e.g. the red dot on "Record"
     void setItemTooltip (int index, const juce::String&);
+
+    /** Draws a thin rule after this item, separating a group (e.g. Practice from the session
+        workspaces). -1 = none. */
+    void setDividerAfter (int index);
+
     void setSelectedIndex (int index, juce::NotificationType = juce::sendNotificationSync);
     int getSelectedIndex() const noexcept { return selected; }
     int getIdealWidth() const;
@@ -35,6 +40,9 @@ private:
     Style style;
     juce::OwnedArray<Segment> segments;
     int selected = 0;
+    int dividerAfter = -1;
+
+    int gapAfter (int index) const noexcept;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SegmentedControl)
 };

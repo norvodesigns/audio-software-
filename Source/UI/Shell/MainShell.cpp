@@ -3,6 +3,7 @@
 #include "MixPage.h"
 #include "CompPage.h"
 #include "PitchPage.h"
+#include "PracticePage.h"
 #include "PlaceholderPage.h"
 
 namespace fermata::ui
@@ -16,6 +17,7 @@ MainShell::MainShell (ShellModel& m) : model (m)
     setWantsKeyboardFocus (true);
     setTitle ("Fermata");
 
+    pages[HeaderBar::practice] = std::make_unique<PracticePage> (model);
     pages[HeaderBar::record] = std::make_unique<RecordPage> (model);
     pages[HeaderBar::comp]   = std::make_unique<CompPage> (model);
     pages[HeaderBar::edit]   = std::make_unique<PlaceholderPage> ("Edit and repair",
@@ -100,6 +102,9 @@ void MainShell::refreshAll()
 
     if (auto* pitch = getPitchPage())
         pitch->refresh();
+
+    if (auto* practicePage = getPracticePage())
+        practicePage->refresh();
 }
 
 CompPage* MainShell::getCompPage() const
@@ -110,6 +115,11 @@ CompPage* MainShell::getCompPage() const
 PitchPage* MainShell::getPitchPage() const
 {
     return dynamic_cast<PitchPage*> (pages[HeaderBar::pitch].get());
+}
+
+PracticePage* MainShell::getPracticePage() const
+{
+    return dynamic_cast<PracticePage*> (pages[HeaderBar::practice].get());
 }
 
 void MainShell::paint (juce::Graphics& g)

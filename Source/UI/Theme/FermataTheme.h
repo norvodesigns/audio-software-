@@ -89,6 +89,35 @@ namespace palette
     inline const juce::Colour asPlayedEdge  { 0xff3a3d45 };
     inline const juce::Colour stripPeak     { 0x47cfc6b6 };   // the comp's waveform under the roll
     inline const juce::Colour stripBody     { 0xffa79f91 };
+
+    // Practice: finding cards washed in their direction, the note card, page thumbnails
+    inline const juce::Colour sharpCard     { 0xff1a1712 };
+    inline const juce::Colour sharpCardEdge { 0xff4a3a24 };
+    inline const juce::Colour flatCard      { 0xff121822 };
+    inline const juce::Colour flatCardEdge  { 0xff25364d };
+    inline const juce::Colour popover       { 0xff1a1c21 };
+    inline const juce::Colour thumbPaper    { 0xffe9e3d7 };
+    inline const juce::Colour thumbLine     { 0xffcfc7b8 };
+    inline const juce::Colour notPlayed     { 0xff3a3d45 };
+    inline const juce::Colour wrongNote     { 0xffc9a46a };   // the wrong-note ring, on the dark legend
+}
+
+/** The printed page in the Practice workspace: warm paper and ink, with the intonation colours
+    deepened so they read on paper. */
+namespace paper
+{
+    inline const juce::Colour sheet  { 0xfff3eee4 };
+    inline const juce::Colour staff  { 0xff5a554d };
+    inline const juce::Colour bar    { 0xff2a2723 };
+    inline const juce::Colour ledger { 0xff3a3631 };
+    inline const juce::Colour ink    { 0xff1e1c19 };
+    inline const juce::Colour grey   { 0xff9a948a };   // not judged, not played
+    inline const juce::Colour sharp  { 0xffc0581a };
+    inline const juce::Colour flat   { 0xff2b66a8 };
+    inline const juce::Colour wrong  { 0xff8c6a2e };   // a different note was played
+    inline const juce::Colour faint  { 0xff8a857c };   // running titles, page numbers, bar numbers
+    inline const juce::Colour mark   { 0xffa07832 };   // the open note and the note playing
+    inline const juce::Colour rim    { 0xff6b665e };   // edge of the in-tune swatch in the legend
 }
 
 //==============================================================================

@@ -12,6 +12,7 @@
 #include "Shell/MainShell.h"
 #include "Shell/CompPage.h"
 #include "Shell/PitchPage.h"
+#include "Shell/PracticePage.h"
 #include "Components/LevelMeter.h"
 
 namespace fermata::gallery
@@ -50,9 +51,10 @@ static int writeSnapshots (const juce::File& dir)
     ui::MainShell shell (model);
     shell.setSize (1440, 900);
 
-    const char* names[] = { "record", "comp", "edit", "pitch", "mix" };
+    const char* names[] = { "practice", "record", "comp", "edit", "pitch", "mix" };
+    static_assert (std::size (names) == ui::HeaderBar::numWorkspaces);
 
-    for (int w = 0; w < 5; ++w)
+    for (int w = 0; w < ui::HeaderBar::numWorkspaces; ++w)
     {
         shell.setWorkspace (w);
 
@@ -77,6 +79,17 @@ static int writeSnapshots (const juce::File& dir)
                 page->setVisibleRange (DemoComp::bar (104) - 20000, DemoComp::bar (113) - 60000);
                 page->refresh();
                 page->selectNotes (model.getDemoPitch().correctableNotes());
+            }
+        }
+        else if (w == ui::HeaderBar::practice)
+        {
+            // The Practice board: pages 5 and 6 after a take, a sharp F# open
+            model.park (147.0);
+            if (auto* page = shell.getPracticePage())
+            {
+                page->refresh();
+                page->showPage (4);
+                page->openNote (model.getDemoPractice().snapshotNote());
             }
         }
         else

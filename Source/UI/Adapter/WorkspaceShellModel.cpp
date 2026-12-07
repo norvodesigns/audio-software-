@@ -185,6 +185,7 @@ WorkspaceShellModel::WorkspaceShellModel (Workspace& ws)
     workspace.getWaveforms().addChangeListener (this);
     workspace.getDeviceManager().addChangeListener (this);
     workspace.getPitch().addChangeListener (this);
+    workspace.getPractice().addChangeListener (this);
 
     workspace.getEngine().onError = [this] (const juce::String& message)
     {
@@ -203,6 +204,7 @@ WorkspaceShellModel::~WorkspaceShellModel()
     endGesture();
 
     workspace.getEngine().onError = nullptr;
+    workspace.getPractice().removeChangeListener (this);
     workspace.getPitch().removeChangeListener (this);
     workspace.getDeviceManager().removeChangeListener (this);
     workspace.getWaveforms().removeChangeListener (this);
@@ -232,6 +234,9 @@ void WorkspaceShellModel::attachToSession()
     pitchCaches.clear();
     pitchJobs.clear();
     pitchTrack = 0;
+    practiceTakeChoice = 0;
+    practiceJob = nullptr;
+    practiceErrors.clear();
     structureChanged();
 }
 
@@ -242,6 +247,7 @@ void WorkspaceShellModel::structureChanged()
     compDirty = true;
     ++compVersion;
     ++pitchVersion;
+    ++practiceVersion;
 }
 
 void WorkspaceShellModel::changeListenerCallback (juce::ChangeBroadcaster* source)
@@ -257,6 +263,10 @@ void WorkspaceShellModel::changeListenerCallback (juce::ChangeBroadcaster* sourc
     else if (source == &workspace.getPitch())
     {
         ++pitchVersion;      // an analysis or render started or finished
+    }
+    else if (source == &workspace.getPractice())
+    {
+        ++practiceVersion;   // a score was imported or a report finished
     }
     else if (source == &workspace.getDeviceManager())
     {

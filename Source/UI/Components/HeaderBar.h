@@ -5,13 +5,14 @@
 namespace fermata::ui
 {
 
-/** Wordmark and session on the left, the five workspaces in the centre, the audio device on
-    the right. The workspace order follows a real session: Record, Comp, Edit, Pitch, Mix.
+/** Wordmark and session on the left, the workspaces in the centre, the audio device on the
+    right. Practice comes first, set apart by a thin rule; then the order of a real session:
+    Record, Comp, Edit, Pitch, Mix.
 */
 class HeaderBar : public juce::Component
 {
 public:
-    enum Workspace { record = 0, comp, edit, pitch, mix, numWorkspaces };
+    enum Workspace { practice = 0, record, comp, edit, pitch, mix, numWorkspaces };
 
     HeaderBar();
     ~HeaderBar() override;

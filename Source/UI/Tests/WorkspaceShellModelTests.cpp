@@ -991,3 +991,164 @@ TEST_CASE ("Pitch: the comp's notes against their targets, corrected one undo st
     CHECK (m.getUndoDescription() == undoBefore);
 }
 #endif
+
+// Practice workspace
+
+#if FERMATA_HAS_PITCHCORE && FERMATA_HAS_PRACTICECORE
+namespace
+{
+    /** Three bars of quarter notes in D minor at 88 a minute, bar 3 on a new page. */
+    juce::File writeScore (const juce::File& file, const std::vector<std::pair<char, int>>& pitches)
+    {
+        juce::String xml;
+        xml << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            << "<score-partwise version=\"4.0\"><work><work-title>Study</work-title></work>"
+            << "<part-list><score-part id=\"P1\"><part-name>Violin</part-name></score-part></part-list><part id=\"P1\">";
+
+        for (size_t k = 0; k < pitches.size(); ++k)
+        {
+            if (k % 4 == 0)
+            {
+                if (k > 0)
+                    xml << "</measure>";
+                xml << "<measure number=\"" << (int) (k / 4 + 1) << "\">";
+                if (k == 8)
+                    xml << "<print new-page=\"yes\"/>";
+                if (k == 0)
+                    xml << "<attributes><divisions>1</divisions><key><fifths>-1</fifths><mode>minor</mode></key>"
+                        << "<time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>"
+                        << "<direction placement=\"above\"><direction-type><metronome><beat-unit>quarter</beat-unit>"
+                        << "<per-minute>88</per-minute></metronome></direction-type><sound tempo=\"88.2\"/></direction>";
+            }
+
+            xml << "<note><pitch><step>" << juce::String::charToString ((juce::juce_wchar) pitches[k].first) << "</step><octave>"
+                << pitches[k].second << "</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note>";
+        }
+
+        xml << "</measure></part></score-partwise>\n";
+        REQUIRE (file.replaceWithText (xml));
+        return file;
+    }
+}
+
+TEST_CASE ("Practice: a take followed through the score, every note judged", "[ui][adapter][practice]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    auto* practice = m.getPracticeModel();
+    REQUIRE (practice != nullptr);
+    REQUIRE (f.workspace->newSession (f.folder, "Practice", 48000.0).wasOk());
+    f.workspace->dispatchPendingMessages();
+
+    CHECK (practice->getPracticeStatus() == ui::PracticeStatus::noScore);
+    CHECK (practice->getPracticeReferenceHz() == Approx (441.0));
+
+    // The score
+    const std::vector<std::pair<char, int>> written { { 'D', 4 }, { 'A', 4 }, { 'D', 5 }, { 'F', 5 }, { 'A', 5 }, { 'D', 5 },
+                                                      { 'A', 4 }, { 'D', 4 }, { 'D', 4 }, { 'A', 4 }, { 'D', 5 }, { 'A', 4 } };
+    const auto scoreFile = writeScore (f.folder.getChildFile ("Study.musicxml"), written);
+    REQUIRE (practice->importScore (scoreFile).wasOk());
+    CHECK (practice->getPracticeStatus() == ui::PracticeStatus::noTake);
+    CHECK (practice->getScoreTitle() == "Study");
+    CHECK (practice->getScoreFileName() == "Study.musicxml");
+    CHECK (practice->getScorePageCount() == 2);
+
+    const auto measures = practice->getScoreMeasures();
+    REQUIRE (measures.size() == 3);
+    CHECK (measures[0].keyFifths == -1);
+    CHECK (measures[2].page == 2);
+    CHECK (measures[0].confidence < 0.0f);
+
+    auto notes = practice->getScoreNotes();
+    REQUIRE (notes.size() == written.size());
+    CHECK (notes[3].step == 'F');
+    CHECK (notes[3].octave == 5);
+    CHECK (notes[3].timesPlayed == 0);
+
+    // Played: everything in tune except the F, 30 cents sharp
+    std::vector<std::pair<int, double>> phrase;
+    for (const auto& [step, octave] : written)
+    {
+        const auto semitone = juce::String ("C D EF G A B").indexOfChar ((juce::juce_wchar) step);
+        phrase.push_back ({ (octave + 1) * 12 + semitone, step == 'F' ? 30.0 : 0.0 });
+    }
+
+    const auto audio = writePhrase (f.session().getAudioFolder().getChildFile ("practice.wav"), 48000.0, phrase, 0.6, 0.08);
+    const auto length = (SampleTime) (phrase.size() * (size_t) ((int) (0.6 * 48000) + (int) (0.08 * 48000)));
+    const auto track = f.ops().addTrack ("Violin", 1, 0);
+    SourceData src;
+    src.file = f.session().makeRelativePath (audio);
+    src.numChannels = 1;
+    src.length = length;
+    src.sampleRate = 48000.0;
+    src.origin = "recorded";
+    src.take = f.session().allocateTakeNumber();
+    ClipData clip;
+    clip.source = f.ops().addSource (src);
+    clip.take = src.take;
+    clip.start = f.seconds (2.0);
+    clip.length = length;
+    clip.lane = 1;
+    REQUIRE (f.ops().addClip (track, clip) != 0);
+    clip.lane = compLane;
+    REQUIRE (f.ops().addClip (track, clip) != 0);
+
+    REQUIRE (practice->getNumPracticeTakes() == 1);
+    CHECK (practice->getPracticeTakeName (0).startsWith ("Take 1"));
+    CHECK (practice->getPracticeTake() == 0);
+    CHECK (practice->getPracticeStatus() == ui::PracticeStatus::notAnalysed);
+
+    practice->analysePracticeTake();
+    REQUIRE (pumpUntil ([&] { return practice->getPracticeStatus() != ui::PracticeStatus::analysing; }));
+    INFO (practice->getPracticeError());
+    REQUIRE (practice->getPracticeStatus() == ui::PracticeStatus::ready);
+
+    notes = practice->getScoreNotes();
+    REQUIRE (notes.size() == written.size());
+
+    for (size_t i = 0; i < notes.size(); ++i)
+    {
+        INFO ("note " << i);
+        CHECK (notes[i].timesPlayed == 1);
+        CHECK_FALSE (notes[i].wrongNote);
+        CHECK_FALSE (notes[i].audio.isEmpty());
+        CHECK (notes[i].audio.getStart() == Approx ((double) f.seconds (2.0 + (double) i * 0.68)).margin (0.15 * 48000.0));
+    }
+
+    CHECK (notes[3].judged);
+    CHECK (notes[3].deviationCents > 15.0);
+    CHECK ((notes[3].intonation == ui::Intonation::noticeable || notes[3].intonation == ui::Intonation::clearlyOut));
+    CHECK (notes[1].intonation == ui::Intonation::inTune);
+    CHECK (practice->getScoreMeasures()[0].confidence >= 0.0f);
+
+    const auto summary = practice->getPracticeSummary();
+    CHECK (summary.title == "Study");
+    CHECK (summary.notesInScore == (int) written.size());
+    CHECK (summary.notesPlayed == (int) written.size());
+    CHECK (summary.notesJudged >= 8);
+    CHECK (summary.shareWithin10 > 0.6);
+    CHECK (summary.shareWithin10 < 1.0);
+    CHECK (summary.recentShares.size() == 1);
+    CHECK (summary.previousShareWithin10 < 0.0);   // the first session of this piece
+
+    // Listening back: the take's audio for a bar
+    const auto bar = practice->getBarsAudio (0, 0);
+    CHECK (bar.getStart() == Approx ((double) f.seconds (2.0)).margin (0.15 * 48000.0));
+    CHECK (bar.getEnd() == Approx ((double) f.seconds (2.0 + 4 * 0.68)).margin (0.2 * 48000.0));
+    CHECK (practice->getBarsAudio (2, 2).getStart() > bar.getEnd());
+
+    // Judged from another A, the report no longer applies until the take is followed again
+    const auto undoBefore = m.getUndoDescription();
+    practice->setPracticeReferenceHz (440.0);
+    CHECK (practice->getPracticeStatus() == ui::PracticeStatus::notAnalysed);
+    CHECK (m.getUndoDescription() == undoBefore);
+    practice->setPracticeReferenceHz (441.0);
+    CHECK (practice->getPracticeStatus() == ui::PracticeStatus::ready);
+
+    // Playing back sets the loop; leaving the page takes it away again
+    practice->playPracticeTake (bar.getStart(), bar.getEnd());
+    CHECK (m.getTransportState().looping);
+    practice->endPracticePlayback();
+    CHECK_FALSE (m.getTransportState().looping);
+}
+#endif

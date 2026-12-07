@@ -35,6 +35,7 @@ juce_add_gui_app (FermataUIGallery
 target_sources (FermataUIGallery PRIVATE
     GalleryMain.cpp
     DemoModel.cpp
+    DemoPractice.cpp
     UITests.cpp
     ${FERMATA_UI_SOURCES})
 
