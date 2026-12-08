@@ -127,24 +127,58 @@ struct SourceDestPoints
     The corrected audio is a cache: `renderedSource` is a source holding the render of the edits
     whose hash is `renderedEditsHash`. Playback uses it only while correction is enabled and the
     hash matches the current edits, so a stale render is never heard.
+
+    Pitch correction reads the repaired audio when the source has repairs (see RepairState), so
+    the hash also covers which repairs it was rendered from (`inputKey`).
 */
 struct PitchState
 {
     bool enabled = false;
     juce::String edits;            ///< JSON (pitchcore::PitchEdit); empty = none
     juce::String analysisFile;     ///< project-relative path of the analysis cache; empty = not analysed
+    int analysisVersion = 1;       ///< pitchcore format the cache was written in (absent: 1, as in v0.1)
     Uid renderedSource = 0;
     juce::String renderedEditsHash;
+    juce::String inputKey;         ///< hash of the repairs the correction is applied over; empty = the original
 
     static juce::String hashEdits (const juce::String& editsJson)
     {
         return juce::String::toHexString (static_cast<juce::int64> (editsJson.hashCode64()));
     }
 
+    /** Hash of the edits applied to the current input: what a matching render was made from. */
+    juce::String currentHash() const { return hashEdits (inputKey.isEmpty() ? edits : edits + "|" + inputKey); }
+
+    /** True if the rendered source holds the current edits. */
+    bool renderIsCurrent() const { return renderedSource != 0 && renderedEditsHash == currentHash(); }
+
+    static PitchState fromTree (const juce::ValueTree& pitchNode);
+};
+
+/**
+    Noise repair state of one source (its REPAIR child node), kept by RepairService.
+
+    `edits` is repaircore's RepairEdit as JSON, changed undoably; empty means no repairs.
+    `ignored` lists detected noises the user chose to keep (JSON array of [start, end] source
+    ranges), also undoable. The rest are caches, as for pitch correction.
+*/
+struct RepairState
+{
+    juce::String edits;            ///< JSON (repaircore::RepairEdit); empty = none
+    juce::String ignored;          ///< JSON [[start, end], ...]
+    juce::String analysisFile;     ///< project-relative path of the analysis cache; empty = not analysed
+    int analysisVersion = 1;
+    Uid renderedSource = 0;
+    juce::String renderedEditsHash;
+
+    static juce::String hashEdits (const juce::String& editsJson) { return PitchState::hashEdits (editsJson); }
+
+    bool hasEdits() const { return edits.isNotEmpty(); }
+
     /** True if the rendered source holds the current edits. */
     bool renderIsCurrent() const { return renderedSource != 0 && renderedEditsHash == hashEdits (edits); }
 
-    static PitchState fromTree (const juce::ValueTree& pitchNode);
+    static RepairState fromTree (const juce::ValueTree& repairNode);
 };
 
 //==============================================================================
@@ -198,8 +232,13 @@ public:
     juce::File resolvePath (const juce::String& relativePath) const;
     juce::String makeRelativePath (const juce::File& file) const;
 
-    /** True if there are changes since the last save or load. */
+    /** True if there are changes since the last save or load. What the services cache in the
+        session (analysis files, rendered audio) doesn't count. */
     bool hasUnsavedChanges() const;
+
+    /** Saves the session if the only changes since the last save are caches, so that analyses and
+        renders are found again next time without asking the user to save. */
+    juce::Result saveIfOnlyCachesChanged();
 
     //==============================================================================
     juce::ValueTree& getState() noexcept              { return state; }
@@ -223,8 +262,17 @@ public:
     juce::ValueTree findSource (Uid) const;
     juce::ValueTree findMarker (Uid) const;
 
-    /** Pitch correction state of a source (defaults if it has none). */
+    /** Pitch correction state of a source (defaults if it has none). Its inputKey names the
+        repairs it applies over (none while comparing with the original). */
     PitchState getPitchState (Uid source) const;
+
+    /** Noise repair state of a source (defaults if it has none). */
+    RepairState getRepairState (Uid source) const;
+
+    /** A/B of repairs: while on, playback leaves them out. Transient: never saved, not undoable,
+        doesn't count as an unsaved change. (A property of the root, so listeners hear it.) */
+    void setComparingOriginal (bool compare);
+    bool isComparingOriginal() const;
 
     /** The track that owns a clip node. */
     static juce::ValueTree trackOfClip (const juce::ValueTree& clip) { return clip.getParent(); }
@@ -256,7 +304,7 @@ private:
     juce::UndoManager undoManager { 0, 500 };
     juce::File sessionFile;
     int savedTransactionMarker = 0;
-    juce::String savedXmlHash;
+    juce::String savedXmlHash, savedAllHash;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Session)
 };

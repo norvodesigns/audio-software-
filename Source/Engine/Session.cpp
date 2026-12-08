@@ -20,11 +20,46 @@ namespace
         return {};
     }
 
+    /** Leaves out what the services cache in the session (analysis files, renders): finding or
+        rebuilding them is not a change the user made. */
+    void removeCaches (juce::ValueTree& state)
+    {
+        auto sources = state.getChildWithName (ids::SOURCES);
+        for (int i = sources.getNumChildren(); --i >= 0;)
+        {
+            auto src = sources.getChild (i);
+            if (src.hasProperty (ids::renderOf))
+            {
+                sources.removeChild (i, nullptr);
+                continue;
+            }
+            for (const auto& node : { ids::PITCH, ids::REPAIR })
+            {
+                auto n = src.getChildWithName (node);
+                if (! n.isValid())
+                    continue;
+                for (const auto& p : { ids::analysisFile, ids::analysisVersion, ids::renderedSource, ids::renderedEditsHash })
+                    n.removeProperty (p, nullptr);
+                if (n.getNumProperties() == 0 && n.getNumChildren() == 0)
+                    src.removeChild (n, nullptr);
+            }
+        }
+    }
+
     juce::String hashOfContent (const juce::ValueTree& state)
     {
         auto copy = state.createCopy();
         copy.removeChild (copy.getChildWithName (ids::UI_STATE), nullptr);
         copy.removeProperty (ids::nextUid, nullptr); // allocation alone isn't a user-visible change
+        copy.removeProperty (ids::compareOriginal, nullptr); // transient A/B switch
+        removeCaches (copy);
+        return juce::String (copy.toXmlString().hashCode64());
+    }
+
+    juce::String hashOfAll (const juce::ValueTree& state)
+    {
+        auto copy = state.createCopy();
+        copy.removeProperty (ids::compareOriginal, nullptr);
         return juce::String (copy.toXmlString().hashCode64());
     }
 }
@@ -174,6 +209,7 @@ juce::Result Session::saveAs (const juce::File& newFile)
     auto xml = state.createXml();
     if (xml == nullptr)
         return juce::Result::fail ("Could not serialise the session.");
+    xml->removeAttribute (ids::compareOriginal.toString()); // transient A/B switch
 
     if (auto r = newFile.getParentDirectory().createDirectory(); r.failed())
         return r;
@@ -212,9 +248,17 @@ bool Session::hasUnsavedChanges() const
     return hashOfContent (state) != savedXmlHash;
 }
 
+juce::Result Session::saveIfOnlyCachesChanged()
+{
+    if (sessionFile == juce::File() || hasUnsavedChanges() || hashOfAll (state) == savedAllHash)
+        return juce::Result::ok();
+    return save();
+}
+
 void Session::markSaved()
 {
     savedXmlHash = hashOfContent (state);
+    savedAllHash = hashOfAll (state);
 }
 
 double Session::getSampleRate() const
@@ -328,6 +372,7 @@ PitchState PitchState::fromTree (const juce::ValueTree& t)
     p.enabled = static_cast<bool> (t.getProperty (ids::enabled, false));
     p.edits = t[ids::edits].toString();
     p.analysisFile = t[ids::analysisFile].toString();
+    p.analysisVersion = static_cast<int> (t.getProperty (ids::analysisVersion, 1));
     p.renderedSource = static_cast<juce::int64> (t.getProperty (ids::renderedSource, 0));
     p.renderedEditsHash = t[ids::renderedEditsHash].toString();
     return p;
@@ -335,7 +380,44 @@ PitchState PitchState::fromTree (const juce::ValueTree& t)
 
 PitchState Session::getPitchState (Uid source) const
 {
-    return PitchState::fromTree (findSource (source).getChildWithName (ids::PITCH));
+    const auto src = findSource (source);
+    auto p = PitchState::fromTree (src.getChildWithName (ids::PITCH));
+    if (! isComparingOriginal())
+        if (const auto r = RepairState::fromTree (src.getChildWithName (ids::REPAIR)); r.hasEdits())
+            p.inputKey = RepairState::hashEdits (r.edits);
+    return p;
+}
+
+RepairState RepairState::fromTree (const juce::ValueTree& t)
+{
+    RepairState r;
+    if (! t.isValid())
+        return r;
+    r.edits = t[ids::edits].toString();
+    r.ignored = t[ids::ignored].toString();
+    r.analysisFile = t[ids::analysisFile].toString();
+    r.analysisVersion = static_cast<int> (t.getProperty (ids::analysisVersion, 1));
+    r.renderedSource = static_cast<juce::int64> (t.getProperty (ids::renderedSource, 0));
+    r.renderedEditsHash = t[ids::renderedEditsHash].toString();
+    return r;
+}
+
+RepairState Session::getRepairState (Uid source) const
+{
+    return RepairState::fromTree (findSource (source).getChildWithName (ids::REPAIR));
+}
+
+void Session::setComparingOriginal (bool compare)
+{
+    if (compare)
+        state.setProperty (ids::compareOriginal, true, nullptr);
+    else
+        state.removeProperty (ids::compareOriginal, nullptr);
+}
+
+bool Session::isComparingOriginal() const
+{
+    return static_cast<bool> (state.getProperty (ids::compareOriginal, false));
 }
 
 } // namespace fermata

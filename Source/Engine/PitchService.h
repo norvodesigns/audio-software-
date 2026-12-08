@@ -107,6 +107,7 @@ private:
         std::vector<std::function<void (juce::Result)>> renderWaiters;
         juce::String error;
         bool renderPending = false;
+        int analyseTicket = 0; // which analyse() call analyseJob belongs to
     };
 
     // ValueTree::Listener
