@@ -5,6 +5,8 @@ on:
     branches: [main, "claude/**"]
     tags: ["v*"]
   pull_request:
+  release:
+    types: [published] # a release drafted on GitHub gets its downloads attached
   workflow_dispatch:
 
 permissions:
@@ -141,4 +143,9 @@ jobs:
 
           **Windows**: unzip and run Fermata.exe. ASIO drivers (Focusrite Scarlett) are supported; Windows may show a SmartScreen prompt for unsigned builds ("More info" > "Run anyway").
           NOTES
-          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "Fermata ${TAG#v}" --notes-file notes.md --prerelease
+          # The release may already exist (published on GitHub, or the tag push and the release event both ran).
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "Fermata ${TAG#v}" --notes-file notes.md --prerelease
+          fi

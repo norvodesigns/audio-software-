@@ -695,6 +695,26 @@ void EditOps::setSourcePitch (Uid source, bool enabled, const juce::String& edit
     pitch.setProperty (ids::edits, editsJson, um());
 }
 
+void EditOps::setSourceRepair (Uid source, const juce::String& editsJson, const juce::String& ignoredJson, const juce::String& undoName)
+{
+    auto src = session.findSource (source);
+    if (! src.isValid())
+        return;
+
+    beginTransaction (undoName);
+    auto repair = src.getChildWithName (ids::REPAIR);
+    if (! repair.isValid())
+    {
+        // The node itself isn't undoable: it also holds the analysis and render caches.
+        repair = juce::ValueTree (ids::REPAIR);
+        src.appendChild (repair, nullptr);
+    }
+    if (repair[ids::edits].toString() != editsJson)
+        repair.setProperty (ids::edits, editsJson, um());
+    if (repair[ids::ignored].toString() != ignoredJson)
+        repair.setProperty (ids::ignored, ignoredJson, um());
+}
+
 void EditOps::setSourceDestPoints (const SourceDestPoints& p)
 {
     auto sd = session.getSourceDestTree();

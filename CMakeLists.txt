@@ -37,6 +37,11 @@ if(TARGET pitchcore::pitchcore AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/libs/prac
     add_subdirectory(libs/practicecore)
 endif()
 
+# Noise detection and repair (page turns, clicks, creaks...). No dependencies.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/libs/repaircore/CMakeLists.txt")
+    add_subdirectory(libs/repaircore)
+endif()
+
 add_subdirectory(Source/Engine)
 
 if(FERMATA_BUILD_APP)
