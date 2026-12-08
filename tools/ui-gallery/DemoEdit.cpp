@@ -621,6 +621,16 @@ void DemoEdit::keepNoise (int id, bool keep)
         }
 }
 
+void DemoEdit::unhealNoise (int id)
+{
+    for (auto& n : noises)
+        if (n.id == id && n.state == ui::NoiseState::healed)
+        {
+            n.state = ui::NoiseState::review;
+            push ("Remove repair", place (n.start));
+        }
+}
+
 void DemoEdit::repairRegion (juce::int64 start, juce::int64, float, float, float reduceDb)
 {
     push (reduceDb > 0.0f ? "Reduce " + juce::String (juce::roundToInt (reduceDb)) + " dB" : juce::String ("Heal"), place (start));

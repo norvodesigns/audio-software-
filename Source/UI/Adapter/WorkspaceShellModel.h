@@ -153,6 +153,7 @@ public:
     PitchModel* getPitchModel() override { return this; }
     PracticeModel* getPracticeModel() override { return this; }
     EditModel* getEditModel() override { return this; }
+    RepairModel* getRepair() override { return repairModel.get(); }
 
     // Mixer: one strip per track, then the master
     int getNumStrips() const override;
@@ -311,6 +312,9 @@ private:
     class TakeWaveform;
     class LiveWaveform;
     class HeardWaveform;
+    class RepairAdapter;   // WorkspaceShellModelRepair.cpp, only built with repaircore
+
+    static std::unique_ptr<RepairModel> createRepairModel (WorkspaceShellModel&);
 
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void valueTreePropertyChanged (juce::ValueTree&, const juce::Identifier&) override;
@@ -440,6 +444,7 @@ private:
     mutable TrackRuntimeRegistry heardRuntimes;   // the heard-audio snapshots' own; never the live meters
     mutable std::shared_ptr<const HeardAudio> heardAudio;
     mutable juce::uint32 heardAudioVersion = 0;
+    std::unique_ptr<RepairModel> repairModel;   // null without repaircore
 
     std::unique_ptr<EditOps::Gesture> gesture;
     EditOps* gestureOps = nullptr;

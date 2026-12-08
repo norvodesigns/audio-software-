@@ -92,6 +92,8 @@ public:
     virtual void healNoises (const std::vector<int>& ids) = 0;
     /** Marks a noise as intended ("Keep breath at 0:58.3") or back to review. Undoable. */
     virtual void keepNoise (int id, bool keep) = 0;
+    /** Removes the repairs covering a healed noise, so it is heard as recorded again. One undo step. */
+    virtual void unhealNoise (int id) = 0;
 
     /** Heals or reduces a time by frequency box. reduceDb 0 heals (fills from the surroundings);
         above 0 lowers the box by that much. One undo step. */

@@ -48,6 +48,7 @@ public:
     std::vector<ui::NoiseEvent> getNoises() const override { return noises; }
     void healNoises (const std::vector<int>& ids) override;
     void keepNoise (int id, bool keep) override;
+    void unhealNoise (int id) override;
     void repairRegion (juce::int64, juce::int64, float, float, float) override;
     float getRepairStrength() const override               { return strength; }
     bool getKeepRoomTone() const override                  { return roomTone; }

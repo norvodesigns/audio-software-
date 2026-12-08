@@ -349,8 +349,12 @@ public:
         {
             if (page.repair != nullptr && page.selectedNoise >= 0)
             {
-                page.repair->keepNoise (page.selectedNoise, true);
-                page.selectNoise (-1);
+                page.repair->keepNoise (page.selectedNoise, keepMarks);
+
+                if (keepMarks)
+                    page.selectNoise (-1);
+                else
+                    page.refresh();
             }
         };
 
@@ -378,7 +382,17 @@ public:
         detail = timeText (page.selStart, rate, 3) + " to " + timeText (page.selEnd, rate, 3) + dot
                + hzText (page.boxLowHz) + " to " + hzText (page.boxHighHz);
 
-        keep.setVisible (noise != nullptr && noise->state == NoiseState::review);
+        // A healed noise offers to take the repair back; a kept one, to look at it again.
+        healed = noise != nullptr && noise->state == NoiseState::healed;
+        keepMarks = noise == nullptr || noise->state == NoiseState::review;
+        heal.setButtonText (healed ? "Remove repair" : "Heal");
+        heal.setTooltip (healed ? "Takes the repair back, so this sound is heard as recorded"
+                                : "Fills the box from the audio around it, keeping the room tone");
+        setVariant (heal, healed ? ButtonVariant::secondary : ButtonVariant::primary);
+        reduce.setVisible (! healed);
+        keep.setButtonText (keepMarks ? "Keep as played" : "Review again");
+        keep.setVisible (noise != nullptr && ! healed);
+        resized();
         compare.setToggleState (page.repair != nullptr && page.repair->isComparingOriginal(), juce::dontSendNotification);
         repaint();
     }
@@ -427,10 +441,17 @@ public:
         auto row = content.removeFromTop (32);
         compare.setBounds (row.removeFromRight (44));
         row.removeFromRight (6);
-        const auto w = (row.getWidth() - 6) / 2;
-        heal.setBounds (row.removeFromLeft (w));
-        row.removeFromLeft (6);
-        reduce.setBounds (row);
+        if (reduce.isVisible())
+        {
+            const auto w = (row.getWidth() - 6) / 2;
+            heal.setBounds (row.removeFromLeft (w));
+            row.removeFromLeft (6);
+            reduce.setBounds (row);
+        }
+        else
+        {
+            heal.setBounds (row);
+        }
         content.removeFromTop (4);
         keep.setBounds (content.removeFromTop (24).withWidth (130));
     }
@@ -441,7 +462,9 @@ private:
         if (page.repair == nullptr || ! page.hasSelection())
             return;
 
-        if (page.selectedNoise >= 0 && reduceDb <= 0.0f)
+        if (page.selectedNoise >= 0 && healed)
+            page.repair->unhealNoise (page.selectedNoise);
+        else if (page.selectedNoise >= 0 && reduceDb <= 0.0f)
             page.repair->healNoises ({ page.selectedNoise });
         else
             page.repair->repairRegion (page.selStart, page.selEnd, page.boxLowHz, page.boxHighHz, reduceDb);
@@ -453,6 +476,7 @@ private:
     juce::TextButton heal { "Heal" }, reduce { "Reduce 18 dB" }, compare { "A/B" }, keep { "Keep as played" };
     juce::String title, status, detail;
     juce::Colour dotColour { palette::brass };
+    bool healed = false, keepMarks = true;
 };
 
 //==============================================================================

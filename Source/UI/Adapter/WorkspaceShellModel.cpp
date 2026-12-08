@@ -195,10 +195,13 @@ WorkspaceShellModel::WorkspaceShellModel (Workspace& ws)
     };
 
     attachToSession();
+    repairModel = createRepairModel (*this);
 }
 
 WorkspaceShellModel::~WorkspaceShellModel()
 {
+    repairModel.reset();
+
     if (audioSettingsWindow != nullptr)
         delete audioSettingsWindow.getComponent();
 
