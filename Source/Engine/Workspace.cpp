@@ -30,6 +30,7 @@ Workspace::Workspace (const juce::File& settingsFile, bool openAudioDevice)
     engine = std::make_unique<AudioEngine> (deviceManager, *sources);
     waveforms = std::make_unique<WaveformCache> (*sources);
     pitch = std::make_unique<PitchService> (*sources, jobs);
+    repair = std::make_unique<RepairService> (*sources, jobs);
     practice = std::make_unique<PracticeService> (*sources, jobs, *pitch);
 
     if (openAudioDevice)
@@ -49,6 +50,7 @@ Workspace::~Workspace()
         engine->stop();
     practice->setSession (nullptr);
     pitch->setSession (nullptr, nullptr);
+    repair->setSession (nullptr, nullptr);
     jobs.cancelAll();
     engine->setSession (nullptr, nullptr);
     waveforms->setSession (nullptr);
@@ -119,6 +121,7 @@ void Workspace::attachSession (std::unique_ptr<Session> newSession)
     waveforms->setSession (nullptr);
     practice->setSession (nullptr);
     pitch->setSession (nullptr, nullptr);
+    repair->setSession (nullptr, nullptr);
 
     editOps.reset();
     session = std::move (newSession);
@@ -127,6 +130,8 @@ void Workspace::attachSession (std::unique_ptr<Session> newSession)
     sources->setSession (session.get());
     waveforms->setSession (session.get());
     engine->setSession (session.get(), editOps.get());
+    repair->setSession (session.get(), editOps.get());
+    repair->removeUnusedRenders();
     pitch->setSession (session.get(), editOps.get());
     pitch->removeUnusedRenders();
     practice->setSession (session.get());

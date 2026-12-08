@@ -220,9 +220,16 @@ private:
         std::vector<std::function<void (juce::Result)>> renderWaiters;
         juce::String error;
         bool renderPending = false;
+        int analyseTicket = 0; // which analyse() call analyseJob belongs to
     };
 
-    struct Impl;
+   #if FERMATA_HAS_REPAIRCORE
+    std::shared_ptr<const repaircore::Analysis> loadAnalysis (Uid source) const;
+   #endif
+
+    /** Writes new edits and/or kept-noise lists (JSON) of several sources as one undo step. */
+    void writeEdits (const std::map<Uid, juce::String>& editsBySource, const std::map<Uid, juce::String>& ignoredBySource,
+                     const juce::String& undoName);
 
     // ValueTree::Listener
     void valueTreePropertyChanged (juce::ValueTree&, const juce::Identifier&) override;
@@ -245,7 +252,7 @@ private:
     Session* session = nullptr;
     EditOps* editOps = nullptr;
     int generation = 0;
-    std::map<Uid, Entry> entries;
+    mutable std::map<Uid, Entry> entries; // analyses load lazily, also from const getters
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (RepairService)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RepairService)

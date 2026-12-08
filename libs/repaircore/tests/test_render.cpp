@@ -219,12 +219,13 @@ TEST_CASE("Healing a page turn removes it and keeps the notes underneath", "[ren
     edit.heals.push_back(h);
     const auto out = renderAll(PreparedRender(a, edit), music);
 
-    // A loud page turn (10 dB under the playing). Between the partials it goes; under them the
-    // notes win (and mask what is left).
+    // A loud page turn (10 dB under the playing). Above the notes it goes almost entirely; near
+    // them the heal is deliberately cautious, as what changes there may be the music (a louder
+    // note, another string ringing). Under the partials the notes win and mask what is left.
     const auto before = splitError(music.l, clean.l, at, at + static_cast<SampleIndex>(page.size()));
     const auto after = splitError(out.l, clean.l, at, at + static_cast<SampleIndex>(page.size()));
     INFO("between partials " << before.restDb << " -> " << after.restDb << " dB; on partials " << before.musicDb << " -> " << after.musicDb << " dB");
-    CHECK(after.restDb < before.restDb - 15.0);
+    CHECK(after.restDb < before.restDb - 7.0);
     CHECK(after.musicDb < before.musicDb + 0.5);
 }
 

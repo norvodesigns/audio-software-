@@ -1,5 +1,6 @@
 #include "repaircore/Analyzer.h"
 
+#include <algorithm>
 #include <array>
 #include <numeric>
 
@@ -26,7 +27,7 @@ struct FrameFeatures {
 /// Per-bin histogram of levels, for percentiles over a whole take in little memory.
 class LevelHistograms {
 public:
-    explicit LevelHistograms(int bins) : bins_(bins), counts_(static_cast<size_t>(bins) * kSteps, 0) {}
+    explicit LevelHistograms(int bins) : counts_(static_cast<size_t>(bins) * kSteps, 0) {}
     void add(int bin, double db) {
         const int s = std::clamp(static_cast<int>(std::floor((db - kMinDb) / kStepDb)), 0, kSteps - 1);
         ++counts_[static_cast<size_t>(bin) * kSteps + static_cast<size_t>(s)];
@@ -50,7 +51,6 @@ public:
 private:
     static constexpr double kMinDb = -170.0, kStepDb = 0.25;
     static constexpr int kSteps = 760;  // up to +20 dB
-    int bins_;
     std::vector<std::uint32_t> counts_;
 };
 
@@ -414,6 +414,7 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
         const double air = hasAir ? A[kAir] : -200.0;
         const double strongest = *std::max_element(p.begin(), p.end());
         const double loudest = *std::max_element(A.begin(), A.end());
+
         // Rumble: only the lowest band, for a while.
         if (A[kRumble] >= loudest - 0.01 && A[kMid] < A[kRumble] - 10.0 && A[kHigh] < A[kRumble] - 10.0) {
             if (settings.detectRumble && dur >= 0.3) toEvent(s, EventKind::rumble, 0.0, 200.0, p[kRumble]);

@@ -84,6 +84,7 @@ FERMATA_IDENTIFIER (renderedSource)
 FERMATA_IDENTIFIER (renderedEditsHash)
 FERMATA_IDENTIFIER (renderOf)    // on a rendered SOURCE: the source it was rendered from
 FERMATA_IDENTIFIER (editsHash)   // on a rendered SOURCE: hash of the edits it holds
+FERMATA_IDENTIFIER (renderKind)  // on a rendered SOURCE: "repair" for RepairService renders (absent: pitch)
 
 // Practice (child of SESSION; settings, not undoable)
 FERMATA_IDENTIFIER (scoreFile)

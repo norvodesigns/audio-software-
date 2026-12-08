@@ -168,6 +168,11 @@ void interpolateGap(const float* x, SampleIndex bufStart, SampleIndex bufLen, Sa
 }
 
 //==============================================================================
+// Margins around a detected burst. Short gaps interpolate best; on real violin, longer ones
+// (to cover the ringing after the burst) changed the music more than they removed.
+constexpr double kClickLead = 0.0003;  // seconds before a detected click burst
+constexpr double kClickTail = 0.001;   // and after it
+
 std::vector<DetectedEvent> detectClicks(const float* x, SampleIndex numSamples, double sampleRate, double sensitivity,
                                         const std::vector<SampleIndex>& noteOnsets, const ProgressCallback& progress) {
     std::vector<DetectedEvent> events;
@@ -233,8 +238,8 @@ std::vector<DetectedEvent> detectClicks(const float* x, SampleIndex numSamples, 
         if (len <= maxLen && (!nearOnset || runPeak >= 2.0 * k)) {
             DetectedEvent e;
             e.kind = EventKind::click;
-            e.range.start = std::max<SampleIndex>(0, runStart - static_cast<SampleIndex>(0.0005 * sampleRate));
-            e.range.end = std::min<SampleIndex>(numSamples, runEnd + 1 + static_cast<SampleIndex>(0.0015 * sampleRate));
+            e.range.start = std::max<SampleIndex>(0, runStart - static_cast<SampleIndex>(kClickLead * sampleRate));
+            e.range.end = std::min<SampleIndex>(numSamples, runEnd + 1 + static_cast<SampleIndex>(kClickTail * sampleRate));
             e.lowHz = 0.0f;
             e.highHz = 0.0f;
             e.levelDb = static_cast<float>(20.0 * std::log10(runPeak));

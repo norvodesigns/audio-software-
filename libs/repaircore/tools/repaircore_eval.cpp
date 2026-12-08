@@ -251,6 +251,14 @@ int main(int argc, char** argv) {
             const auto before = splitError(noisy, clean, p.range), after = splitError(healed, clean, p.range);
             auto& h = heal[p.kind];
             h[0] += before.rest; h[1] += after.rest; h[2] += before.music; h[3] += after.music;
+            if (s == 1 && std::getenv("EVAL_VERBOSE")) {
+                const DetectedEvent* hit = nullptr;
+                for (const auto& e : toHeal)
+                    if (e.range.overlaps(p.range)) hit = &e;
+                std::printf("    %-9s %.3f-%.3f healed as %s %.3f-%.3f %.0f-%.0f Hz: between %+.1f, under %+.1f\n", toString(p.kind), p.range.start / sr,
+                            p.range.end / sr, hit ? toString(hit->kind) : "-", hit ? hit->range.start / sr : 0.0, hit ? hit->range.end / sr : 0.0,
+                            hit ? hit->lowHz : 0.0f, hit ? hit->highHz : 0.0f, db(after.rest) - db(before.rest), db(after.music) - db(before.music));
+            }
         }
         // The same heals on the clean recording: whatever changes is damage.
         const auto healedClean = render(clean, cleanA, edit);

@@ -660,7 +660,8 @@ bool PitchService::reuseExistingRender (Uid source, const juce::String& editsHas
 {
     for (const auto& child : session->getSourcesTree())
     {
-        if (static_cast<juce::int64> (child.getProperty (ids::renderOf, 0)) != source || child[ids::editsHash].toString() != editsHash)
+        if (static_cast<juce::int64> (child.getProperty (ids::renderOf, 0)) != source || child[ids::editsHash].toString() != editsHash
+            || child.hasProperty (ids::renderKind)) // RepairService's
             continue;
 
         const auto uid = static_cast<Uid> (static_cast<juce::int64> (child[ids::uid]));
@@ -680,7 +681,7 @@ void PitchService::pruneRenders (Uid source, bool removeAll)
     const auto current = session->getPitchState (source).renderedSource;
     std::vector<juce::ValueTree> renders;
     for (const auto& child : session->getSourcesTree())
-        if (static_cast<juce::int64> (child.getProperty (ids::renderOf, 0)) == source)
+        if (static_cast<juce::int64> (child.getProperty (ids::renderOf, 0)) == source && ! child.hasProperty (ids::renderKind))
             renders.push_back (child);
 
     // Newest last (uids only grow): keep the current render and the most recent others.

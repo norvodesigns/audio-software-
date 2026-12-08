@@ -132,6 +132,12 @@ public:
         One undo step named `undoName`. Rendering is PitchService's job. */
     void setSourcePitch (Uid source, bool enabled, const juce::String& editsJson, const juce::String& undoName = "Pitch Edit");
 
+    // Noise repair
+    /** Replaces a source's repairs (repaircore RepairEdit JSON, empty = none) and its list of
+        detected noises to keep (JSON). One undo step named `undoName`; several sources can share
+        one step inside a Gesture. Rendering is RepairService's job. */
+    void setSourceRepair (Uid source, const juce::String& editsJson, const juce::String& ignoredJson, const juce::String& undoName = "Repair");
+
     //==============================================================================
     // Markers
     Uid addMarker (MarkerKind kind, const juce::String& name, SampleTime start, SampleTime end = -1);

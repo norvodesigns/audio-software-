@@ -17,6 +17,10 @@ constexpr int kNrRadius = 2;        // noise reduction smooths the level over +-
 constexpr double kMaxClickSeconds = 0.020;
 constexpr int kFloorRadius = 4;             // spectral floor: opening over +-4 bins
 constexpr double kFloorBiasDb = 8.0;        // how far that floor sits below the mean noise level
+constexpr double kHealOverSubtract = 1.5;   // heal subtracts this much of the noise estimate near music
+constexpr double kHealOverSubtractAlone = 2.5;  // and this much elsewhere
+constexpr double kMusicOverNoise = 3.0;     // notes "near" when their partials average 5 dB over the noise
+constexpr int kStats = 4;                    // context statistics per bin and side
 
 double smoothstep(double edge0, double edge1, double x) {
     const double t = std::clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);
@@ -91,6 +95,9 @@ struct PreparedRender::Impl {
         for (const auto& r : regions)
             if (r.t0 <= hb && r.t1 >= ha) {
                 anySpectral = true;
+                // Heal frames are judged together with their neighbours (smoothAround).
+                ga = std::min(ga, std::max(firstFrame(), ha - 1));
+                gb = std::max(gb, std::min(lastFrame(), hb + 1));
                 for (auto t : r.context) {
                     ga = std::min(ga, t);
                     gb = std::max(gb, t);
@@ -163,6 +170,34 @@ struct PreparedRender::Impl {
         return true;
     }
 
+    /// Power and spectral floor of frame t averaged with its neighbours (weights 1, 2, 1 over the
+    /// frames that are there), the power also over +-1 bin: steadier noise estimates.
+    void smoothAround(SampleIndex t, const double* power, const std::vector<double>& floor, FrameCache& cache,
+                      std::vector<double>& smoothPower, std::vector<double>& smoothFloor) const {
+        const int bins = grid.numBins();
+        std::vector<double> p(power, power + bins), f(floor), other;
+        double w = 2.0;
+        for (auto& v : p) v *= 2.0;
+        for (auto& v : f) v *= 2.0;
+        for (SampleIndex d : {SampleIndex{-1}, SampleIndex{1}}) {
+            if (t + d < firstFrame() || t + d > lastFrame() || !cache.has(t + d)) continue;
+            const double* q = cache.powerAt(t + d);
+            spectralFloor(q, bins, kFloorRadius, other);
+            for (int k = 0; k < bins; ++k) {
+                p[static_cast<size_t>(k)] += q[k];
+                f[static_cast<size_t>(k)] += other[static_cast<size_t>(k)];
+            }
+            w += 1.0;
+        }
+        smoothPower.resize(static_cast<size_t>(bins));
+        smoothFloor.resize(static_cast<size_t>(bins));
+        for (int k = 0; k < bins; ++k) {
+            const double a = p[static_cast<size_t>(std::max(0, k - 1))], b = p[static_cast<size_t>(k)], c = p[static_cast<size_t>(std::min(bins - 1, k + 1))];
+            smoothPower[static_cast<size_t>(k)] = (0.25 * a + 0.5 * b + 0.25 * c) / w;
+            smoothFloor[static_cast<size_t>(k)] = f[static_cast<size_t>(k)] / w;
+        }
+    }
+
     /// Multiplies the heal gains of frame t into `gain` (bins), given the frame's mean power.
     ///
     /// Heal keeps the music and takes out what the noise adds:
@@ -173,9 +208,9 @@ struct PreparedRender::Impl {
     ///    what the surroundings had at that frequency.
     void applyRegions(SampleIndex t, const double* power, FrameCache& cache, std::vector<double>& gain,
                       std::map<const SpectralRegion*, std::vector<double>>& stats) const {
-        std::vector<double> floor;
+        std::vector<double> floor, smoothPower, smoothFloor, riseDb, noise, tonal;
         std::vector<char> peak, harmonic;
-        bool analysed = false;
+        bool analysed = false, frameHasMusic = false;
         for (const auto& r : regions) {
             if (t < r.t0 || t > r.t1) continue;
             const double fw = r.frameWeight[static_cast<size_t>(t - r.t0)];
@@ -192,7 +227,9 @@ struct PreparedRender::Impl {
 
             if (!analysed) {
                 spectralFloor(power, grid.numBins(), kFloorRadius, floor);
-                findMusic(power, floor, grid, peak, harmonic);
+                frameHasMusic = findMusic(power, floor, grid, peak, harmonic);
+                tonalLevel(power, floor, frameHasMusic ? &harmonic : nullptr, tonal);
+                smoothAround(t, power, floor, cache, smoothPower, smoothFloor);
                 analysed = true;
             }
 
@@ -202,52 +239,97 @@ struct PreparedRender::Impl {
             const bool hasL = r.numLeft > 0, hasR = static_cast<int>(r.context.size()) > r.numLeft;
             const double u = static_cast<double>(t - r.t0 + 1) / static_cast<double>(r.t1 - r.t0 + 2);
             const double wl = hasL && hasR ? 1.0 - u : hasL ? 1.0 : 0.0;
-            auto ctx = [&](int which, size_t i) {  // 0 threshold, 1 typical level, 2 floor (dB)
-                return wl * st[static_cast<size_t>(which * nb) + i] + (1.0 - wl) * st[static_cast<size_t>((3 + which) * nb) + i];
+            auto ctx = [&](int which, size_t i) {  // 0 threshold, 1 typical level, 2 floor, 3 music level (dB)
+                return wl * st[static_cast<size_t>(which * nb) + i] + (1.0 - wl) * st[static_cast<size_t>((kStats + which) * nb) + i];
             };
             const double strength = std::clamp(static_cast<double>(h.strength), 0.0, 1.0);
             // Without music on either side (a rest), whatever is in the box is noise.
-            const bool protectMusic = st[static_cast<size_t>(6 * nb)] > 0.5;
+            const bool protectMusic = st[static_cast<size_t>(kStats * 2 * nb)] > 0.5;
 
-            for (int k = r.k0; k <= r.k1; ++k) {
+
+            // The surroundings, per bin: peak threshold, typical level and floor (dB). Where the
+            // notes here are louder than around the box, the floor between their partials (bow
+            // noise, reverb) is expected to rise with them.
+            auto context = [&](int k, double& thrDb, double& tgtDb, double& floorCtxDb) {
                 const auto i = static_cast<size_t>(k - r.k0);
-                const bool isMusic = protectMusic && harmonic[static_cast<size_t>(k)];
-                const double roomDb = toDb(roomBins[static_cast<size_t>(k)]);
-                double thrDb, tgtDb, floorCtxDb;
                 if (hasL || hasR) {
                     thrDb = ctx(0, i);
                     tgtDb = ctx(1, i);
                     floorCtxDb = ctx(2, i);
+                    const double musicRise = toDb(tonal[static_cast<size_t>(k)]) - std::max(ctx(3, i), floorCtxDb);
+                    if (protectMusic && musicRise > 0.0) {
+                        floorCtxDb += musicRise;
+                        thrDb += musicRise;
+                        tgtDb += musicRise;
+                    }
                 } else {
+                    const double roomDb = toDb(roomBins[static_cast<size_t>(k)]);
                     tgtDb = roomDb;
                     thrDb = roomDb + 6.0;
                     floorCtxDb = roomDb - kFloorBiasDb;
                 }
+            };
+
+            // What the noise adds, per bin. A noise lifts the spectral floor smoothly across
+            // frequency, while a note that starts or changes lifts a few bins: so the rise of
+            // the floor over the surroundings' is taken as a low percentile over about a
+            // semitone (at least 7 bins), then turned into power over the surroundings' noise.
+            riseDb.assign(static_cast<size_t>(nb), 0.0);
+            for (int k = r.k0; k <= r.k1; ++k) {
+                double thrDb, tgtDb, floorCtxDb;
+                context(k, thrDb, tgtDb, floorCtxDb);
+                riseDb[static_cast<size_t>(k - r.k0)] = toDb(smoothFloor[static_cast<size_t>(k)]) - floorCtxDb;
+            }
+            noise.assign(static_cast<size_t>(nb), 0.0);
+            {
+                std::vector<double> win;
+                for (int k = r.k0; k <= r.k1; ++k) {
+                    const int half = std::max(3, static_cast<int>(0.03 * k));
+                    win.clear();
+                    for (int j = std::max(r.k0, k - half); j <= std::min(r.k1, k + half); ++j) win.push_back(riseDb[static_cast<size_t>(j - r.k0)]);
+                    const double rise = percentile(win, 0.3);
+                    double thrDb, tgtDb, floorCtxDb;
+                    context(k, thrDb, tgtDb, floorCtxDb);
+                    noise[static_cast<size_t>(k - r.k0)] =
+                        smoothstep(0.5, 2.5, rise) * fromDb(floorCtxDb + kFloorBiasDb) * std::max(0.0, fromDb(rise) - 1.0);
+                }
+            }
+
+            for (int k = r.k0; k <= r.k1; ++k) {
+                const auto i = static_cast<size_t>(k - r.k0);
+                const bool isMusic = protectMusic && harmonic[static_cast<size_t>(k)];
+                double thrDb, tgtDb, floorCtxDb;
+                context(k, thrDb, tgtDb, floorCtxDb);
                 const double pDb = toDb(power[k]);
-                double attenDb = 0.0;
-                if (isMusic) {
-                    // A partial: keep it, minus what the noise adds underneath (estimated from
-                    // how far the floor around it rose), never more than 5 dB.
-                    const double rise = fromDb(toDb(floor[static_cast<size_t>(k)]) + kFloorBiasDb) - fromDb(floorCtxDb + kFloorBiasDb);
-                    // A weak partial (or a noise peak that happens to sit on the series) can lose more.
-                    const double minG2 = harmonic[static_cast<size_t>(k)] >= 2 ? 0.316 : 0.05;
-                    const double g2 = std::max(1.0 - std::max(0.0, rise) / std::max(power[k], 1e-30), minG2);
-                    attenDb = -10.0 * std::log10(g2);
-                } else {
-                    // First by as much as the noise raised the floor here, then down to the
-                    // surroundings where what is left still rises above what they had at this
-                    // frequency.
-                    const double rise = toDb(floor[static_cast<size_t>(k)]) - floorCtxDb;
-                    const double overFloor = smoothstep(1.0, 4.0, rise) * std::max(0.0, rise);
-                    const double left = pDb - overFloor;
-                    const double overPeak = smoothstep(-3.0, 3.0, left - thrDb) * std::max(0.0, left - tgtDb);
-                    attenDb = overFloor + overPeak;
+                const double ps = std::max(smoothPower[static_cast<size_t>(k)], 1e-30);
+
+                // Do the notes being played dominate the noise around this frequency? (Above the
+                // violin's range, or under a loud noise, they don't: there the box is treated as
+                // if it were a rest.)
+                const double noiseHere = std::max(noise[i], fromDb(floorCtxDb + kFloorBiasDb));
+                const bool musicNear = protectMusic && frameHasMusic && tonal[static_cast<size_t>(k)] > kMusicOverNoise * noiseHere;
+
+                // Subtract the noise (more of it where no music is near, to catch its
+                // fluctuations), but keep at least the surroundings' own noise when keeping room
+                // tone, and most of a partial.
+                double g2 = 1.0 - (musicNear ? kHealOverSubtract : kHealOverSubtractAlone) * noise[i] / ps;
+                g2 = std::max(g2, h.keepRoomTone ? std::min(1.0, fromDb(floorCtxDb + kFloorBiasDb) / ps) : 1e-3);
+                if (isMusic) g2 = std::max(g2, harmonic[static_cast<size_t>(k)] >= 2 ? 0.316 : 0.05);
+                double attenDb = -10.0 * std::log10(std::clamp(g2, 1e-3, 1.0));
+
+                if (!isMusic && !musicNear) {
+                    // A peak that still rises above what the surroundings had at this frequency
+                    // (a creak's resonance): down to them. Not near the notes being played, as a
+                    // peak off their series is then most likely music too (another string
+                    // ringing, the hall's tail of the last note).
+                    const double left = pDb - attenDb;
+                    attenDb += smoothstep(-3.0, 3.0, left - thrDb) * std::max(0.0, left - tgtDb);
                 }
                 if (!h.keepRoomTone && !isMusic) {
                     // Also take the room tone out of what remains.
                     const double after = fromDb(pDb - attenDb);
-                    const double g2 = std::max(1.0 - 1.5 * roomBins[static_cast<size_t>(k)] / std::max(after, 1e-30), 1e-3);
-                    attenDb += -10.0 * std::log10(g2);
+                    const double rg2 = std::max(1.0 - 1.5 * roomBins[static_cast<size_t>(k)] / std::max(after, 1e-30), 1e-3);
+                    attenDb += -10.0 * std::log10(rg2);
                 }
                 const double s = strength * fw * r.binWeight[i];
                 gain[static_cast<size_t>(k)] *= std::pow(10.0, -s * attenDb / 20.0);
@@ -255,20 +337,23 @@ struct PreparedRender::Impl {
         }
     }
 
-    /// Per bin of the region, for the left then the right context: peak threshold, typical level
-    /// and floor (dB), each nb values.
+    /// Per bin of the region, for the left then the right context: peak threshold, typical level,
+    /// floor and music level (dB), each nb values; then whether the surroundings hold music.
     std::vector<double> contextStats(const SpectralRegion& r, FrameCache& cache) const {
         const int nb = r.k1 - r.k0 + 1;
-        std::vector<double> out(static_cast<size_t>(6 * nb + 1), -200.0);
-        std::vector<double> env, lvl, flr, floor;
-        std::vector<std::vector<double>> floors(r.context.size());
+        std::vector<double> out(static_cast<size_t>(kStats * 2 * nb + 1), -200.0);
+        std::vector<double> env, lvl, flr, ton;
+        std::vector<std::vector<double>> floors(r.context.size()), tonals(r.context.size());
         std::vector<char> peak, harmonic;
         bool music = false;
         for (size_t j = 0; j < r.context.size(); ++j) {
-            spectralFloor(cache.powerAt(r.context[j]), grid.numBins(), kFloorRadius, floors[j]);
-            music = findMusic(cache.powerAt(r.context[j]), floors[j], grid, peak, harmonic) || music;
+            const double* p = cache.powerAt(r.context[j]);
+            spectralFloor(p, grid.numBins(), kFloorRadius, floors[j]);
+            const bool m = findMusic(p, floors[j], grid, peak, harmonic);
+            music = m || music;
+            tonalLevel(p, floors[j], m ? &harmonic : nullptr, tonals[j]);
         }
-        out[static_cast<size_t>(6 * nb)] = music ? 1.0 : 0.0;
+        out[static_cast<size_t>(kStats * 2 * nb)] = music ? 1.0 : 0.0;
         for (int side = 0; side < 2; ++side) {
             const size_t from = side == 0 ? 0 : static_cast<size_t>(r.numLeft);
             const size_t to = side == 0 ? static_cast<size_t>(r.numLeft) : r.context.size();
@@ -277,6 +362,7 @@ struct PreparedRender::Impl {
                 env.clear();
                 lvl.clear();
                 flr.clear();
+                ton.clear();
                 for (size_t j = from; j < to; ++j) {
                     const double* p = cache.powerAt(r.context[j]);
                     double m = 0.0;
@@ -284,15 +370,36 @@ struct PreparedRender::Impl {
                     env.push_back(m);
                     lvl.push_back(p[k]);
                     flr.push_back(floors[j][static_cast<size_t>(k)]);
+                    ton.push_back(tonals[j][static_cast<size_t>(k)]);
                 }
                 const auto i = static_cast<size_t>(k - r.k0);
-                const size_t base = static_cast<size_t>(side * 3 * nb);
-                out[base + i] = toDb(percentile(env, 0.8)) + 2.0;                         // peak threshold
-                out[base + static_cast<size_t>(nb) + i] = toDb(percentile(lvl, 0.5) / 0.6931);  // typical level
-                out[base + static_cast<size_t>(2 * nb) + i] = toDb(percentile(flr, 0.5));    // floor
+                const size_t base = static_cast<size_t>(side * kStats * nb);
+                out[base + i] = toDb(percentile(env, 0.8)) + 2.0;                                // peak threshold
+                out[base + static_cast<size_t>(nb) + i] = toDb(percentile(lvl, 0.5) / 0.6931);   // typical level
+                out[base + static_cast<size_t>(2 * nb) + i] = toDb(percentile(flr, 0.5));        // floor
+                out[base + static_cast<size_t>(3 * nb) + i] = toDb(percentile(ton, 0.5));        // music level
             }
         }
         return out;
+    }
+
+    /// The level of the notes around each bin: power of the strong partials found (`harmonic`,
+    /// null when none) above the floor, averaged over about a third of an octave. (Weak ones may
+    /// be noise that happens to sit on the series.)
+    void tonalLevel(const double* power, const std::vector<double>& floor, const std::vector<char>* harmonic,
+                    std::vector<double>& out) const {
+        const int bins = grid.numBins();
+        out.assign(static_cast<size_t>(bins), 1e-30);
+        if (harmonic == nullptr) return;
+        std::vector<double> cum(static_cast<size_t>(bins) + 1, 0.0);
+        for (int k = 0; k < bins; ++k)
+            cum[static_cast<size_t>(k) + 1] = cum[static_cast<size_t>(k)] +
+                ((*harmonic)[static_cast<size_t>(k)] >= 2 ? std::max(0.0, power[k] - floor[static_cast<size_t>(k)]) : 0.0);
+        for (int k = 0; k < bins; ++k) {
+            const int half = std::max(4, static_cast<int>(0.12 * k));
+            const int a = std::max(0, k - half), b = std::min(bins - 1, k + half);
+            out[static_cast<size_t>(k)] = std::max(1e-30, (cum[static_cast<size_t>(b) + 1] - cum[static_cast<size_t>(a)]) / (b - a + 1));
+        }
     }
 };
 
@@ -399,15 +506,24 @@ void PreparedRender::render(const float* const* source, SampleIndex sourceStart,
     m.frameSpans(start, end, fa, fb, ha, hb);
     const int bins = m.grid.numBins();
     SampleIndex ga = ha, gb = hb;
+    bool anyRegion = false;
     for (const auto& r : m.regions)
-        if (r.t0 <= hb && r.t1 >= ha)
+        if (r.t0 <= hb && r.t1 >= ha) {
+            anyRegion = true;
             for (auto t : r.context) {
                 ga = std::min(ga, t);
                 gb = std::max(gb, t);
             }
-    // Only frames actually used: [ha, hb] and the context frames (which may be far apart).
+        }
+    // Heal frames are judged together with their neighbours (smoothAround), whatever the chunk.
+    const SampleIndex na = anyRegion ? std::max(m.firstFrame(), ha - 1) : ha;
+    const SampleIndex nb = anyRegion ? std::min(m.lastFrame(), hb + 1) : hb;
+    ga = std::min(ga, na);
+    gb = std::max(gb, nb);
+    // Only frames actually used: [ha, hb] and their neighbours, and the context frames (which
+    // may be far apart).
     std::vector<char> needed(static_cast<size_t>(gb - ga + 1), 0);
-    for (SampleIndex t = ha; t <= hb; ++t) needed[static_cast<size_t>(t - ga)] = 1;
+    for (SampleIndex t = na; t <= nb; ++t) needed[static_cast<size_t>(t - ga)] = 1;
     for (const auto& r : m.regions)
         if (r.t0 <= hb && r.t1 >= ha)
             for (auto t : r.context) needed[static_cast<size_t>(t - ga)] = 1;
