@@ -54,6 +54,8 @@ NoiseProfile profileFromBins(const std::vector<double>& binPower, const StftGrid
 
 /// Value below which `fraction` of the values lie (values is reordered).
 double percentile(std::vector<double>& values, double fraction);
+/// The same, interpolated linearly between the two nearest values (values is reordered).
+double interpolatedPercentile(std::vector<double>& values, double fraction);
 
 inline void checkProgress(const ProgressCallback& progress, double value) {
     if (progress && !progress(value)) throw Cancelled();

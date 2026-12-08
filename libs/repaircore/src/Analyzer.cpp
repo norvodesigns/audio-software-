@@ -422,10 +422,9 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
         }
         // Page turn: a broadband rustle reaching well above 6 kHz.
         if (hasAir && air >= A[kMid] - 6.0 && A[kHigh] >= A[kMid] - 6.0) {
-            if (settings.detectPageTurns && dur >= 0.08) {
-                const double low = A[kLow] >= loudest - 12.0 ? 150.0 : A[kMid] >= loudest - 12.0 ? 500.0 : 1500.0;
-                toEvent(s, EventKind::pageTurn, low, nyquist, strongest);
-            }
+            // Down to 100 Hz: paper thumps low too, and heal only takes out what the noise adds
+            // (where it isn't masked), so a generous box costs nothing.
+            if (settings.detectPageTurns && dur >= 0.08) toEvent(s, EventKind::pageTurn, 100.0, nyquist, strongest);
             continue;
         }
         // Cough: a sudden loud burst in the voice's range, well above anything else here.

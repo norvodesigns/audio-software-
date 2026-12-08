@@ -84,4 +84,15 @@ double percentile(std::vector<double>& values, double fraction) {
     return values[idx];
 }
 
+double interpolatedPercentile(std::vector<double>& values, double fraction) {
+    if (values.empty()) return 0.0;
+    const double pos = std::clamp(fraction, 0.0, 1.0) * static_cast<double>(values.size() - 1);
+    const auto lo = static_cast<size_t>(pos);
+    std::nth_element(values.begin(), values.begin() + static_cast<std::ptrdiff_t>(lo), values.end());
+    const double a = values[lo];
+    if (lo + 1 >= values.size()) return a;
+    const double b = *std::min_element(values.begin() + static_cast<std::ptrdiff_t>(lo) + 1, values.end());
+    return a + (pos - static_cast<double>(lo)) * (b - a);
+}
+
 }  // namespace repaircore::detail

@@ -28,13 +28,18 @@ the input exactly.
   (rumble, page turn, cough, breath, creak). Clicks come from the prediction error of a short AR
   model; a fast train of clicks is a creak.
 - **Clicks** (boxes of 20 ms or less, full band) are interpolated by least-squares AR from both
-  sides.
-- **Heal** (longer boxes) is a local spectral subtraction: the noise is estimated from how far the
-  spectral floor rose over the box's surroundings (smoothed across frequency, so a note that starts
-  doesn't count), expecting the floor to rise with louder notes. Partials of the notes being
-  played are kept; away from the notes (above the violin's range, or in a rest) peaks that the
-  surroundings didn't have are taken down to them. Keep room tone stops at the surroundings' own
-  noise.
+  sides (Burg model of order about three times the gap, up to 256). The detected box follows the
+  ring a click sets off. A burst where the level jumps (a note starting after a rest) is not a
+  click unless it stands far above the louder side.
+- **Heal** (longer boxes) takes out what a noise adds to the *background between the partials*:
+  per bin, a low percentile of the power over about 260 Hz (or a sixth of an octave), wide enough
+  to reach between the partials of any note, so a note that starts in the box adds partials, not
+  background. Its rise over the surroundings' background (before and after the box), beyond a
+  3 dB margin, is the noise. Where that noise is 8-15 dB or more under the music around its
+  frequency it is masked and left alone. The rest is subtracted from each bin's power, harder
+  where the noise dominates, never below the surroundings' background with keep room tone. In a
+  rest (no music around the box), every bin is compared with the surroundings, so a creak's
+  resonances go too.
 - **Noise reduction**: a smoothed Wiener-style gain against the learnt profile or the room tone.
 
 ## Tests and evaluation
@@ -56,7 +61,21 @@ noises placed anywhere under the playing):
 | Telmanyi Adagio | 76 % | 66 % | 0 |
 
 Page turns, rumble and coughs are found every time or nearly; clicks 73-93 %; breaths under
-playing mostly not (they are 20-28 dB under the notes there). Healing under dense playing is
-deliberately cautious: it removes 2-7 dB of a page turn between the partials and changes the clean
-recording by about -20 to -25 dB relative to the music in the box. In rests and above the notes it
-removes nearly everything (synthetic tests: 18-20 dB).
+playing mostly not (they are 20-28 dB under the notes there).
+
+Heal and click repair (noise left vs the recording without it, between the partials / under
+them; for page turn, cough and rumble the louder planted one of the first seed, for clicks all
+clicks of 5 seeds; then every repair of the 5 seeds applied to the clean recording, relative to
+the music there):
+
+| | page turn | cough | rumble | clicks | repairs on clean |
+|---|---|---|---|---|---|
+| Garner Allemanda | -9.4 / -2.3 dB | -11.8 / -3.6 | -12.2 / -3.8 | -8.3 / -5.6 | -39.5 dB |
+| Garner Double | -7.6 / -2.5 | -7.8 / -2.7 | -13.4 / -7.0 | -7.5 / -1.8 | -34.7 dB |
+| Telmanyi Adagio | -7.4 / -0.1 | -8.2 / -2.9 | -10.3 / -3.7 | -2.0 / -0.4 | -33.4 dB |
+
+A heal never colours the notes by more than about 1 dB under the partials (the worst case: a
+page turn 30-45 dB under the playing, where nothing audible was there to remove). For reference,
+an ideal heal that knows the noise exactly removes about 14 dB between and 6 dB under the
+partials on these recordings. Clicks of the Telmanyi recording sit under loud low notes, where
+interpolation and noise are about even.

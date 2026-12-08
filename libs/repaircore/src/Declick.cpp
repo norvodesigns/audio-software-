@@ -102,7 +102,9 @@ void solveBandedToeplitz(const std::vector<double>& c, int p, std::vector<double
 }  // namespace
 
 int declickOrder(SampleIndex gapLength) {
-    return static_cast<int>(std::clamp<SampleIndex>(2 * gapLength, 24, 64));
+    // A violin's partials need a long model: about three times the gap (on the Bach recordings,
+    // order 64 left planted clicks' music 5-8 dB worse than this).
+    return static_cast<int>(std::clamp<SampleIndex>(3 * gapLength, 24, 256));
 }
 
 SampleIndex declickContext(SampleIndex gapLength) {
@@ -246,6 +248,10 @@ std::vector<DetectedEvent> detectClicks(const float* x, SampleIndex numSamples, 
     const SampleIndex sideGap = static_cast<SampleIndex>(0.002 * sampleRate);
     const SampleIndex sideLen = static_cast<SampleIndex>(0.025 * sampleRate);
 
+    const double kRing = 6.0;  // a ring is followed while the error stays 6 x its usual size
+    const SampleIndex maxRing = static_cast<SampleIndex>(0.010 * sampleRate);
+    const SampleIndex ringGap = static_cast<SampleIndex>(0.0005 * sampleRate);
+
     SampleIndex runStart = -1, runEnd = -1;
     double runPeak = 0.0;
     auto flush = [&]() {
@@ -265,10 +271,21 @@ std::vector<DetectedEvent> detectClicks(const float* x, SampleIndex numSamples, 
             levelChange = peak < 4.0 * louder;
         }
         if (len <= maxLen && !levelChange && (!nearOnset || runPeak >= 2.0 * k)) {
+            // The burst often sets something ringing (the body, the string): follow the error
+            // down to a few times its usual size, so the repair takes the ring out too.
+            SampleIndex end = runEnd;
+            const SampleIndex limit = std::min(numSamples - 1, runStart + maxRing);
+            for (SampleIndex n = runEnd + 1; n <= limit; ++n) {
+                SampleIndex m = n;
+                double strongest = 0.0;
+                for (; m <= std::min(limit, n + ringGap); ++m) strongest = std::max(strongest, err[static_cast<size_t>(m)] / scaleAt(m));
+                if (strongest < kRing) break;
+                end = n;
+            }
             DetectedEvent e;
             e.kind = EventKind::click;
             e.range.start = std::max<SampleIndex>(0, runStart - static_cast<SampleIndex>(kClickLead * sampleRate));
-            e.range.end = std::min<SampleIndex>(numSamples, runEnd + 1 + static_cast<SampleIndex>(kClickTail * sampleRate));
+            e.range.end = std::min<SampleIndex>(numSamples, end + 1 + static_cast<SampleIndex>(kClickTail * sampleRate));
             e.lowHz = 0.0f;
             e.highHz = 0.0f;
             e.levelDb = static_cast<float>(20.0 * std::log10(runPeak));
