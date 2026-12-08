@@ -647,6 +647,10 @@ public:
         g.saveState();
         g.reduceClipRegion (lanes);
 
+        // The popover is a child, so everything drawn here would land on top of it.
+        if (popover.isVisible())
+            g.excludeClipRegion (popover.getBounds().reduced (4));
+
         if (page.pieces.empty())
             paintEmpty (g, lanes);
 
@@ -672,9 +676,14 @@ public:
 
         g.restoreState();
 
-        // Playhead, from the ruler down
+        // Playhead, from the ruler down (under the popover)
         if (playhead >= page.viewStart && playhead <= page.viewEnd)
         {
+            juce::Graphics::ScopedSaveState state (g);
+
+            if (popover.isVisible())
+                g.excludeClipRegion (popover.getBounds().reduced (4));
+
             const auto x = xForTime (playhead);
             g.setColour (palette::text.withAlpha (0.9f));
             g.fillRect (juce::Rectangle<float> (x - 1.0f, (float) rulerHeight, 2.0f, (float) getHeight() - rulerHeight - 1.0f));
