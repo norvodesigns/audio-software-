@@ -10,6 +10,17 @@
 namespace fermata
 {
 
+/** Creates `dir` (and any missing parents) from any thread. True when it exists afterwards:
+    juce::File::createDirectory() fails when another job creates the same folder at the same
+    moment (two takes analysed side by side both making the Analysis folder), which isn't an error. */
+inline bool ensureDirectory (const juce::File& dir)
+{
+    for (int attempt = 0; attempt < 3; ++attempt)
+        if (dir.createDirectory().wasOk() || dir.isDirectory())
+            return true;
+    return dir.isDirectory();
+}
+
 /** A long-running background task (import, export, peak building, pitch analysis...).
     The UI reads progress and can request cancellation. */
 class Job

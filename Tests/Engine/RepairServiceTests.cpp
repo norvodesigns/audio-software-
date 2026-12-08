@@ -1,5 +1,8 @@
 #include "TestHelpers.h"
 
+#include <atomic>
+#include <thread>
+
 #if FERMATA_HAS_REPAIRCORE
 
 using namespace fermata;
@@ -72,6 +75,27 @@ namespace
         return true;
     }
 
+    /** Waits for the comp's analysis (and any render it starts) to settle; true when it is all
+        analysed. A failure ends the wait at once and reports each source's state and error. */
+    bool waitForCompAnalysis (RepairService& repair, const Session& session)
+    {
+        const bool settled = pumpUntil ([&]
+        {
+            const auto st = repair.getCompState();
+            return st != RepairService::State::analysing && st != RepairService::State::rendering;
+        });
+        if (settled && repair.getCompState() == RepairService::State::analysed)
+            return true;
+
+        for (const auto& src : session.getSources())
+            if (src.origin != "rendered")
+                UNSCOPED_INFO ("source " << src.uid << " (" << src.file << "): state "
+                               << static_cast<int> (repair.getState (src.uid)) << ", error \""
+                               << repair.getError (src.uid) << "\"");
+        UNSCOPED_INFO ("comp state " << static_cast<int> (repair.getCompState()) << (settled ? "" : " after 120 s"));
+        return false;
+    }
+
     int repairRenderCount (Session& s)
     {
         int n = 0;
@@ -141,7 +165,7 @@ TEST_CASE ("Noise repair: find a page turn on two mics, heal it in one step, com
     CHECK (repair.getCompState() == RepairService::State::notAnalysed);
     repair.analyseComp();
     CHECK (repair.getCompState() == RepairService::State::analysing);
-    REQUIRE (pumpUntil ([&] { return repair.getCompState() == RepairService::State::analysed; }));
+    REQUIRE (waitForCompAnalysis (repair, session));
     for (auto take : takes)
     {
         CHECK (repair.getAnalysis (take) != nullptr);
@@ -297,7 +321,7 @@ TEST_CASE ("Noise repair: find a page turn on two mics, heal it in one step, com
     CHECK (ws.getRepair().getCompEvents().size() == 1);
     CHECK (ws.getRepair().getHeals().size() == 1);
     CHECK_FALSE (reopened.isComparingOriginal());
-    REQUIRE (pumpUntil ([&] { return ws.getRepair().getCompState() == RepairService::State::analysed; }));
+    REQUIRE (waitForCompAnalysis (ws.getRepair(), reopened));
     CHECK (reopened.getRepairState (takes[0]).renderIsCurrent());
 }
 
@@ -360,7 +384,7 @@ TEST_CASE ("Noise repair works on the comp as heard: stacked takes, muted clips,
 
     // Only what is heard is analysed: take 1 is hidden by take 2 everywhere, take 4 is muted.
     repair.analyseComp();
-    REQUIRE (pumpUntil ([&] { return repair.getCompState() == RepairService::State::analysed; }));
+    REQUIRE (waitForCompAnalysis (repair, session));
     CHECK (repair.getState (t1) == RepairService::State::notAnalysed);
     CHECK (repair.getState (t4) == RepairService::State::notAnalysed);
     CHECK (repair.getState (t2) == RepairService::State::analysed);
@@ -517,3 +541,29 @@ TEST_CASE ("Pitch correction is applied over the repaired audio, and follows the
 #endif
 
 #endif
+
+TEST_CASE ("Jobs that make the same folder at the same moment all succeed", "[repair][files]")
+{
+    // Two takes analysed side by side both create the Analysis folder; juce::File::createDirectory()
+    // fails for whichever loses that race, which once left a take "failed" on Windows CI.
+    fermata::test::TempFolder tmp;
+    for (int round = 0; round < 20; ++round)
+    {
+        const auto dir = tmp.folder.getChildFile ("round " + juce::String (round)).getChildFile ("Analysis");
+        constexpr int threads = 8;
+        std::atomic<int> ready { 0 }, succeeded { 0 };
+        std::vector<std::thread> pool;
+        for (int t = 0; t < threads; ++t)
+            pool.emplace_back ([&]
+            {
+                ++ready;
+                while (ready.load() < threads) {}
+                if (fermata::ensureDirectory (dir))
+                    ++succeeded;
+            });
+        for (auto& t : pool)
+            t.join();
+        CHECK (succeeded.load() == threads);
+        CHECK (dir.isDirectory());
+    }
+}
