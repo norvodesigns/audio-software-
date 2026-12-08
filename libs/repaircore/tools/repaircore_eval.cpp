@@ -116,6 +116,9 @@ std::vector<Planted> plant(tools::AudioData& audio, unsigned seed) {
     const Spec specs[] = {{EventKind::pageTurn, 2}, {EventKind::click, 6}, {EventKind::creak, 2},
                           {EventKind::breath, 2},   {EventKind::cough, 1}, {EventKind::rumble, 1}};
     std::vector<Planted> out;
+    std::vector<EventKind> kinds;
+    std::vector<std::vector<float>> sounds;
+    std::vector<double> levels;
     for (const auto& spec : specs)
         for (int i = 0; i < spec.count; ++i) {
             std::vector<float> sound;
@@ -129,24 +132,40 @@ std::vector<Planted> plant(tools::AudioData& audio, unsigned seed) {
                 case EventKind::rumble: sound = tools::rumble(sr, 1.0 + 1.5 * rng.uniform(), rng); relDb = -12 - 6 * rng.uniform(); break;
                 default: break;
             }
-            const auto len = static_cast<SampleIndex>(sound.size());
-            // A free spot at least 1.5 s from the others and the ends.
-            SampleIndex at = 0;
-            for (int tries = 0; tries < 200; ++tries) {
-                at = static_cast<SampleIndex>(sr + rng.uniform() * static_cast<double>(n - len - 2 * static_cast<SampleIndex>(sr)));
-                const SampleRange r{at, at + len};
-                bool clash = false;
-                for (const auto& p : out)
-                    clash = clash || SampleRange{p.range.start - (SampleIndex)(1.5 * sr), p.range.end + (SampleIndex)(1.5 * sr)}.overlaps(r);
-                if (!clash) break;
-            }
-            // Level: relative to the RMS of the playing over the surrounding 2 s.
-            const double localDb = rmsDb(mono, (size_t)std::max<SampleIndex>(0, at - (SampleIndex)sr), (size_t)(at + len + (SampleIndex)sr));
-            const double gain = std::pow(10.0, (localDb + relDb) / 20.0);
-            for (size_t c = 0; c < audio.channels.size(); ++c)
-                tools::addScaled(audio.channels[c], at, sound, gain * (c == 0 ? 1.0 : 0.85));
-            out.push_back({spec.kind, {at, at + len}});
+            kinds.push_back(spec.kind);
+            sounds.push_back(std::move(sound));
+            levels.push_back(relDb);
         }
+
+    // Places: the noises in a random order, never overlapping and at least kGap apart (closer
+    // than that and two noises read as one, so their names can't be scored), with the spare time
+    // shared out at random between them. Nothing in the first and last second.
+    const size_t count = kinds.size();
+    std::vector<size_t> order(count);
+    for (size_t i = 0; i < count; ++i) order[i] = i;
+    for (size_t i = count; i > 1; --i) std::swap(order[i - 1], order[static_cast<size_t>(rng.uniform() * static_cast<double>(i)) % i]);
+    double busy = 0.0;
+    for (const auto& s : sounds) busy += static_cast<double>(s.size());
+    const double usable = static_cast<double>(n) - 2.0 * sr;
+    const double gap = std::max(0.0, std::min(0.8 * sr, (usable - busy) / static_cast<double>(count + 1)));
+    const double spare = std::max(0.0, usable - busy - gap * static_cast<double>(count - 1));
+    std::vector<double> share(count + 1);
+    double shares = 0.0;
+    for (auto& w : share) shares += (w = 0.05 + rng.uniform());
+    double cursor = sr;
+    for (size_t j = 0; j < count; ++j) {
+        const size_t i = order[j];
+        cursor += spare * share[j] / shares + (j > 0 ? gap : 0.0);
+        const auto at = static_cast<SampleIndex>(cursor);
+        const auto len = static_cast<SampleIndex>(sounds[i].size());
+        cursor += static_cast<double>(len);
+        // Level: relative to the RMS of the playing over the surrounding 2 s.
+        const double localDb = rmsDb(mono, (size_t)std::max<SampleIndex>(0, at - (SampleIndex)sr), (size_t)std::min<SampleIndex>(n, at + len + (SampleIndex)sr));
+        const double gain = std::pow(10.0, (localDb + levels[i]) / 20.0);
+        for (size_t c = 0; c < audio.channels.size(); ++c)
+            tools::addScaled(audio.channels[c], at, sounds[i], gain * (c == 0 ? 1.0 : 0.85));
+        out.push_back({kinds[i], {at, at + len}});
+    }
     std::sort(out.begin(), out.end(), [](const Planted& a, const Planted& b) { return a.range.start < b.range.start; });
     return out;
 }

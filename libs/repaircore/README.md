@@ -24,9 +24,11 @@ the input exactly.
 - **Detection.** Short-time spectra (2048-point at 44.1/48 kHz). The non-tonal part of each frame
   is measured between the harmonics of the notes found (a harmonic sieve; vibrato widens the gaps
   left for upper partials), per band, against its running median and against the bow noise the
-  playing itself makes. Segments that rise above that are named from the spectrum they add
-  (rumble, page turn, cough, breath, creak). Clicks come from the prediction error of a short AR
-  model; a fast train of clicks is a creak.
+  playing itself makes. Segments that rise above that are named from the spectrum they add and
+  how long they stay loud (rumble, page turn, cough, breath, creak; a broadband burst that is
+  over within a window is a click). Frames that hear a detected click don't count towards a
+  longer noise. Clicks come from the prediction error of a short AR model; a fast train of
+  clicks, or a click that crackles on for 40 ms or more, is a creak.
 - **Clicks** (boxes of 20 ms or less, full band) are interpolated by least-squares AR from both
   sides (Burg model of order about three times the gap, up to 256). The detected box follows the
   ring a click sets off. A burst where the level jumps (a note starting after a rest) is not a
@@ -50,32 +52,38 @@ renders.
 
 `repaircore-eval <recording.wav> [--seeds N] [--out dir]` (built when repaircore is the top-level
 project) plants synthetic noises into a real recording at levels relative to the playing, and
-reports detection, heal and damage, plus noise reduction. On three Bach recordings from the Bach
+reports detection, heal and damage, plus noise reduction. Each seed plants 14 noises (2 page
+turns, 6 clicks, 2 creaks, 2 breaths, a cough, a rumble) in a random order, never closer than
+0.8 s, so each one can be scored and named on its own. On three Bach recordings from the Bach
 Violin Dataset (Garner Allemanda and Double, Telmanyi Adagio; continuous playing, 5 seeds each,
-noises placed anywhere under the playing):
+noises under the playing):
 
 | | found | named right | other detections |
 |---|---|---|---|
-| Garner Allemanda | 76 % | 55 % of found | 0 |
-| Garner Double | 86 % | 58 % | 0 |
-| Telmanyi Adagio | 76 % | 66 % | 0 |
+| Garner Allemanda | 71 % | 90 % of found | 0 |
+| Garner Double | 61 % | 86 % | 0 |
+| Telmanyi Adagio | 73 % | 90 % | 0 |
 
-Page turns, rumble and coughs are found every time or nearly; clicks 73-93 %; breaths under
-playing mostly not (they are 20-28 dB under the notes there).
+Page turns, coughs and rumble are found every time or nearly, and named right 14 of 15 times or
+better (coughs and rumble used to come out as "other": under the music a cough barely lifts the
+total level, so it is now judged by what it adds, and rumble by how much more it rises in the
+lowest band than anywhere else). Clicks are found 57-93 % (fewest under the Double's dense double
+stops); a click the waveform model misses still shows as a short broadband burst and is named a
+click, not a page turn. Creaks are found about 60 % of the time and named right about half of
+those; breaths under playing mostly not at all (they are 22-28 dB under the notes there, at or
+below the bow's own noise).
 
 Heal and click repair (noise left vs the recording without it, between the partials / under
-them; for page turn, cough and rumble the louder planted one of the first seed, for clicks all
-clicks of 5 seeds; then every repair of the 5 seeds applied to the clean recording, relative to
-the music there):
+them, summed over every planted noise of the 5 seeds, found or not; then every repair of the 5
+seeds applied to the clean recording, relative to the music there):
 
 | | page turn | cough | rumble | clicks | repairs on clean |
 |---|---|---|---|---|---|
-| Garner Allemanda | -9.4 / -2.3 dB | -11.8 / -3.6 | -12.2 / -3.8 | -8.3 / -5.6 | -39.5 dB |
-| Garner Double | -7.6 / -2.5 | -7.8 / -2.7 | -13.4 / -7.0 | -7.5 / -1.8 | -34.7 dB |
-| Telmanyi Adagio | -7.4 / -0.1 | -8.2 / -2.9 | -10.3 / -3.7 | -2.0 / -0.4 | -33.4 dB |
+| Garner Allemanda | -5.5 / -0.6 dB | -5.3 / -3.4 | -14.4 / -15.4 | -5.0 / -1.4 | -40.6 dB |
+| Garner Double | -5.1 / -0.1 | -5.7 / -3.4 | -15.1 / -16.0 | -2.5 / -0.3 | -38.0 dB |
+| Telmanyi Adagio | -3.2 / -0.1 | -6.0 / -2.5 | -14.8 / -13.9 | -5.4 / +1.7 | -34.6 dB |
 
-A heal never colours the notes by more than about 1 dB under the partials (the worst case: a
-page turn 30-45 dB under the playing, where nothing audible was there to remove). For reference,
-an ideal heal that knows the noise exactly removes about 14 dB between and 6 dB under the
-partials on these recordings. Clicks of the Telmanyi recording sit under loud low notes, where
+Naming matters for the heal because it sets the box: on the Double and the Adagio rumble went
+from -10 and -4 dB to about -15 dB once it was named rumble. Repairs never colour the clean recording by more than -34 dB
+relative to the music. Clicks of the Telmanyi recording sit under loud low notes, where
 interpolation and noise are about even.
