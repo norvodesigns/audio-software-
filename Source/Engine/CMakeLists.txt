@@ -18,6 +18,8 @@ add_library(fermata_engine STATIC
     PracticeService.h
     RenderGraph.cpp
     RenderGraph.h
+    RepairService.cpp
+    RepairService.h
     Session.cpp
     Session.h
     SourceManager.cpp
@@ -37,6 +39,11 @@ target_link_libraries(fermata_engine
 if(TARGET pitchcore::pitchcore)
     target_link_libraries(fermata_engine PUBLIC pitchcore::pitchcore)
     target_compile_definitions(fermata_engine PUBLIC FERMATA_HAS_PITCHCORE=1)
+endif()
+
+if(TARGET repaircore::repaircore)
+    target_link_libraries(fermata_engine PUBLIC repaircore::repaircore)
+    target_compile_definitions(fermata_engine PUBLIC FERMATA_HAS_REPAIRCORE=1)
 endif()
 
 if(TARGET practicecore::practicecore)
