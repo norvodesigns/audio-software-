@@ -26,7 +26,10 @@ namespace fermata
     Repairs are stored per source (take or imported file) in its REPAIR node, as JSON
     (repaircore::RepairEdit), and every change is one undo step. The page works on the comp as
     heard: functions take timeline positions and a list of tracks (empty = all tracks), and map
-    them onto the comp clips (lane 0) of those tracks.
+    them onto what is heard of those tracks' comp: the parts of the unmuted lane-0 clips that no
+    clip above hides (as the mixer plays them; under a crossfade both clips count). Noise
+    reduction is a track setting instead: it applies to every take of the track, heard or not,
+    so it still holds when the comp changes.
 
       1. analyse(): finds the room's noise floor and the noises (page turns, clicks, creaks...).
          Cached in <Project>/Analysis/<file>-<uid>.fra. In saved sessions the sources of the comp
@@ -152,8 +155,9 @@ public:
     juce::String heal (const juce::Array<Uid>& tracks, SampleTime start, SampleTime end,
                        float lowHz, float highHz, const HealSettings& settings, NoiseKind kind = NoiseKind::other);
 
-    /** Heals detected events with their suggested boxes. One undo step ("Heal 3 noises").
-        Returns the new heals' ids. */
+    /** Heals detected events with their suggested boxes, on every track (where a noise was found
+        on one mic only, the others heard it too). One undo step ("Heal 3 noises"). Returns the
+        new heals' ids. */
     juce::StringArray healEvents (const juce::StringArray& eventIds, const HealSettings& settings);
 
     /** Changes a heal's settings (one undo step). */
@@ -174,15 +178,15 @@ public:
         bool learned = false;      ///< profile taken from a selection (else the room tone found by analysis)
     };
 
-    /** Noise reduction of the comp sources of `tracks` (empty = all); the first one's when they differ. */
+    /** Noise reduction of `tracks` (empty = all): the first heard source's when they differ. */
     NoiseSettings getNoise (const juce::Array<Uid>& tracks = {}) const;
 
-    /** Sets noise reduction on every comp source of `tracks` (empty = all). One undo step
+    /** Sets noise reduction on every take of `tracks` (empty = all). One undo step
         ("Noise Reduction 12 dB"). `learned` is ignored: use learnNoiseProfile(). */
     void setNoise (const juce::Array<Uid>& tracks, const NoiseSettings& settings);
 
     /** Takes the noise profile from a selection of the comp (a pause with only room noise in it)
-        and uses it for every comp source of `tracks`. Reads the audio now. One undo step. */
+        and uses it for every take of `tracks` (a profile per track). Reads the audio now. One undo step. */
     juce::Result learnNoiseProfile (const juce::Array<Uid>& tracks, SampleTime start, SampleTime end);
 
     /** Back to the room tone found by analysis. One undo step. */

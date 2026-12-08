@@ -53,6 +53,10 @@ namespace
         SampleTime sourceEnd() const noexcept { return clip.offset + clip.length; }
     };
 
+    /** What is heard of the comp of `tracks` (empty = all): the parts of the unmuted lane-0 clips
+        that no clip above them hides, as the mixer plays them (later clips lie on top; a clip
+        hides those below it except under its fades, where a crossfade counts for both). Each
+        part is a clip trimmed to it. */
     std::vector<CompClip> compClips (const Session& session, const juce::Array<Uid>& tracks)
     {
         std::vector<CompClip> out;
@@ -60,8 +64,56 @@ namespace
         {
             if (! tracks.isEmpty() && ! tracks.contains (t.uid))
                 continue;
-            for (const auto& c : session.getClips (t.uid, compLane))
-                if (c.source != 0 && c.length > 0)
+            const auto clips = session.getClips (t.uid, compLane);
+            for (size_t i = 0; i < clips.size(); ++i)
+            {
+                const auto& c = clips[i];
+                if (c.source == 0 || c.length <= 0 || c.muted)
+                    continue;
+
+                std::vector<std::pair<SampleTime, SampleTime>> parts { { c.start, c.end() } };
+                for (size_t j = i + 1; j < clips.size() && ! parts.empty(); ++j)
+                {
+                    const auto& above = clips[j];
+                    if (above.source == 0 || above.length <= 0 || above.muted)
+                        continue;
+                    const auto hs = above.start + above.fadeIn, he = above.end() - above.fadeOut;
+                    if (he <= hs)
+                        continue;
+                    std::vector<std::pair<SampleTime, SampleTime>> left;
+                    for (const auto& [a, b] : parts)
+                    {
+                        if (he <= a || b <= hs) { left.emplace_back (a, b); continue; }
+                        if (a < hs) left.emplace_back (a, hs);
+                        if (he < b) left.emplace_back (he, b);
+                    }
+                    parts = std::move (left);
+                }
+                for (const auto& [a, b] : parts)
+                {
+                    auto part = c;
+                    part.start = a;
+                    part.offset = c.offset + (a - c.start);
+                    part.length = b - a;
+                    out.push_back ({ t.uid, part });
+                }
+            }
+        }
+        return out;
+    }
+
+    /** Every unmuted clip of `tracks` (empty = all) on any lane, heard or not: the takes that
+        track-wide settings (noise reduction) apply to, so that they still hold when the comp
+        changes or a take is auditioned. */
+    std::vector<CompClip> allTakeClips (const Session& session, const juce::Array<Uid>& tracks)
+    {
+        std::vector<CompClip> out;
+        for (const auto& t : session.getTracks())
+        {
+            if (! tracks.isEmpty() && ! tracks.contains (t.uid))
+                continue;
+            for (const auto& c : session.getClips (t.uid, std::nullopt))
+                if (c.source != 0 && c.length > 0 && ! c.muted)
                     out.push_back ({ t.uid, c });
         }
         return out;
@@ -830,16 +882,34 @@ juce::StringArray RepairService::healEvents (const juce::StringArray& eventIds, 
 
     std::map<Uid, repaircore::RepairEdit> edits;
     std::vector<CompEvent> chosen;
+    const auto heard = compClips (*session, {});
     for (const auto& ev : getCompEvents())
     {
         if (! eventIds.contains (ev.id))
             continue;
         const auto id = "h" + juce::String (session->allocateUid());
+        auto add = [&] (Uid source, SampleTime s, SampleTime e)
+        {
+            if (edits.count (source) == 0)
+                edits[source] = getEdit (source);
+            edits[source].heals.push_back (toRegion (id, s, e, ev.lowHz, ev.highHz, settings, ev.kind));
+        };
+        // Where it was found, as found; on the other tracks (the other mics heard it too), what
+        // is heard there over the same time.
+        std::set<Uid> found;
         for (const auto& p : ev.places)
         {
-            if (edits.count (p.source) == 0)
-                edits[p.source] = getEdit (p.source);
-            edits[p.source].heals.push_back (toRegion (id, p.sourceStart, p.sourceEnd, ev.lowHz, ev.highHz, settings, ev.kind));
+            add (p.source, p.sourceStart, p.sourceEnd);
+            found.insert (p.track);
+        }
+        for (const auto& c : heard)
+        {
+            if (found.count (c.track) != 0)
+                continue;
+            const auto s = juce::jmax (ev.start, c.clip.start);
+            const auto e = juce::jmin (ev.end, c.clip.end());
+            if (e > s)
+                add (c.clip.source, c.toSource (s), c.toSource (e));
         }
         created.add (id);
         chosen.push_back (ev);
@@ -946,7 +1016,9 @@ RepairService::NoiseSettings RepairService::getNoise (const juce::Array<Uid>& tr
    #if FERMATA_HAS_REPAIRCORE
     if (session == nullptr)
         return s;
-    const auto list = uniqueSources (compClips (*session, tracks));
+    auto list = uniqueSources (compClips (*session, tracks));
+    if (list.empty())
+        list = uniqueSources (allTakeClips (*session, tracks));
     if (list.empty())
         return s;
     const auto e = getEdit (list.front());
@@ -966,7 +1038,7 @@ void RepairService::setNoise (const juce::Array<Uid>& tracks, const NoiseSetting
     if (session == nullptr)
         return;
     std::map<Uid, juce::String> json;
-    for (auto source : uniqueSources (compClips (*session, tracks)))
+    for (auto source : uniqueSources (allTakeClips (*session, tracks)))
     {
         auto e = getEdit (source);
         e.noise.enabled = settings.enabled;
@@ -1013,7 +1085,7 @@ juce::Result RepairService::learnNoiseProfile (const juce::Array<Uid>& tracks, S
         return juce::Result::fail ("There's no audio under the selection.");
 
     std::map<Uid, juce::String> json;
-    for (const auto& c : clips)
+    for (const auto& c : allTakeClips (*session, tracks))
     {
         if (json.count (c.clip.source) != 0)
             continue;
@@ -1036,7 +1108,7 @@ void RepairService::forgetNoiseProfile (const juce::Array<Uid>& tracks)
     if (session == nullptr)
         return;
     std::map<Uid, juce::String> json;
-    for (auto source : uniqueSources (compClips (*session, tracks)))
+    for (auto source : uniqueSources (allTakeClips (*session, tracks)))
     {
         auto e = getEdit (source);
         if (e.noise.profile.empty())

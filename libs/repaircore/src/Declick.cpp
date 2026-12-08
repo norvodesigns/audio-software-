@@ -212,7 +212,14 @@ std::vector<DetectedEvent> detectClicks(const float* x, SampleIndex numSamples, 
         const SampleIndex a0 = std::max<SampleIndex>(0, s * segLen - segLen / 2);
         const SampleIndex a1 = std::min<SampleIndex>(numSamples, (s + 1) * segLen + segLen / 2);
         tmp.assign(err.begin() + a0, err.begin() + a1);
-        segMedian[static_cast<size_t>(s)] = std::max(1e-9, percentile(tmp, 0.5) * 1.4826);
+        // Never below -54 dB under the signal there, so that only bursts within about 30 dB of
+        // the music count (anything quieter is masked by it, and the corners of a bowed string's
+        // wave, which no short-term model predicts, stay below), nor below -120 dBFS (digital
+        // silence).
+        double sum = 0.0;
+        for (SampleIndex i = a0; i < a1; ++i) sum += static_cast<double>(x[i]) * x[i];
+        const double rms = std::sqrt(sum / static_cast<double>(std::max<SampleIndex>(1, a1 - a0)));
+        segMedian[static_cast<size_t>(s)] = std::max({1e-6, 2e-3 * rms, percentile(tmp, 0.5) * 1.4826});
     }
     auto scaleAt = [&](SampleIndex n) {
         const double pos = (static_cast<double>(n) - segLen / 2.0) / segLen;
@@ -228,6 +235,17 @@ std::vector<DetectedEvent> detectClicks(const float* x, SampleIndex numSamples, 
     const SampleIndex maxLen = static_cast<SampleIndex>(0.006 * sampleRate);
     const SampleIndex onsetGuard = static_cast<SampleIndex>(0.02 * sampleRate);
 
+    // RMS of x over [a, b) (clipped to the signal).
+    auto rmsOf = [&](SampleIndex a, SampleIndex b) {
+        a = std::clamp<SampleIndex>(a, 0, numSamples);
+        b = std::clamp<SampleIndex>(b, 0, numSamples);
+        double sum = 0.0;
+        for (SampleIndex i = a; i < b; ++i) sum += static_cast<double>(x[i]) * x[i];
+        return b > a ? std::sqrt(sum / static_cast<double>(b - a)) : 0.0;
+    };
+    const SampleIndex sideGap = static_cast<SampleIndex>(0.002 * sampleRate);
+    const SampleIndex sideLen = static_cast<SampleIndex>(0.025 * sampleRate);
+
     SampleIndex runStart = -1, runEnd = -1;
     double runPeak = 0.0;
     auto flush = [&]() {
@@ -235,7 +253,18 @@ std::vector<DetectedEvent> detectClicks(const float* x, SampleIndex numSamples, 
         const SampleIndex len = runEnd - runStart + 1;
         bool nearOnset = false;
         for (auto o : noteOnsets) nearOnset = nearOnset || (runStart >= o - onsetGuard / 4 && runStart <= o + onsetGuard);
-        if (len <= maxLen && (!nearOnset || runPeak >= 2.0 * k)) {
+        // A click is a burst with the same sound on both sides. Where the level jumps (a note
+        // starting after a rest, or ending into one) the model is simply surprised by the change:
+        // only a burst well above the louder side is a click there.
+        const double before = rmsOf(runStart - sideLen, runStart - sideGap), after = rmsOf(runEnd + 1 + sideGap, runEnd + 1 + sideLen);
+        const double louder = std::max(before, after), quieter = std::min(before, after);
+        bool levelChange = false;
+        if (louder > 2.0 * quieter) {
+            double peak = 0.0;
+            for (SampleIndex i = runStart; i <= runEnd; ++i) peak = std::max(peak, static_cast<double>(std::abs(x[i])));
+            levelChange = peak < 4.0 * louder;
+        }
+        if (len <= maxLen && !levelChange && (!nearOnset || runPeak >= 2.0 * k)) {
             DetectedEvent e;
             e.kind = EventKind::click;
             e.range.start = std::max<SampleIndex>(0, runStart - static_cast<SampleIndex>(kClickLead * sampleRate));

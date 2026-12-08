@@ -308,11 +308,12 @@ int main(int argc, char** argv) {
         for (SampleIndex s = 0; s + blk <= n; s += blk) blocks.push_back({rmsDb(cleanMono, (size_t)s, (size_t)(s + blk)), s});
         std::sort(blocks.begin(), blocks.end());
         std::printf("\nnoise reduction (profile from %.2f s, %.1f dBFS):\n", best / sr, bestDb);
+        for (int useRoom = 0; useRoom < 2; ++useRoom)
         for (float reduce : {6.0f, 12.0f, 18.0f}) {
             RepairEdit e;
             e.noise.enabled = true;
             e.noise.reduceDb = reduce;
-            e.noise.profile = profile;
+            if (!useRoom) e.noise.profile = profile;  // else: the room tone found by analysis
             const auto out = render(clean, cleanA, e);
             double qIn = 0, qOut = 0, lIn = 0, lDiff = 0;
             const size_t q = std::max<size_t>(1, blocks.size() / 20);
@@ -326,9 +327,9 @@ int main(int argc, char** argv) {
                 lIn += energy(clean, r);
                 lDiff += diffEnergy(out, clean, r);
             }
-            std::printf("  reduce %2.0f dB: quietest 5%% %+5.1f dB; louder half changed by %.1f dB relative to it\n", reduce,
-                        db(qOut) - db(qIn), db(lDiff) - db(lIn));
-            if (!outDir.empty() && reduce == 12.0f) tools::writeWav(outDir + "/" + name + "-c-noise-reduced-12dB.wav", out, 24);
+            std::printf("  %s, reduce %2.0f dB: quietest 5%% %+5.1f dB; louder half changed by %.1f dB relative to it\n",
+                        useRoom ? "room tone" : "learnt", reduce, db(qOut) - db(qIn), db(lDiff) - db(lIn));
+            if (!outDir.empty() && reduce == 12.0f && useRoom) tools::writeWav(outDir + "/" + name + "-c-noise-reduced-12dB.wav", out, 24);
         }
     }
     return 0;

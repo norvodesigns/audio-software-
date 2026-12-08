@@ -301,6 +301,134 @@ TEST_CASE ("Noise repair: find a page turn on two mics, heal it in one step, com
     CHECK (reopened.getRepairState (takes[0]).renderIsCurrent());
 }
 
+TEST_CASE ("Noise repair works on the comp as heard: stacked takes, muted clips, other mics; caches aren't edits", "[repair][integration]")
+{
+    test::JuceEnvironment env;
+    test::TempFolder tmp;
+    Workspace ws (tmp.folder.getChildFile ("settings.xml"), false);
+    REQUIRE (ws.newSession (tmp.folder, "Sarabande", rate).wasOk());
+    auto& session = ws.getSession();
+    auto& ops = ws.getEditOps();
+    auto& repair = ws.getRepair();
+
+    auto addTake = [&] (const juce::String& name, juce::uint32 seed, bool withPage, int takeNumber)
+    {
+        auto audio = cleanTake (seed);
+        if (withPage)
+        {
+            const auto page = pageTurn (seed + 100, 0.05f);
+            for (juce::int64 i = 0; i < pageLength; ++i)
+                audio[static_cast<size_t> (pageAt + i)] += page[static_cast<size_t> (i)];
+        }
+        auto file = test::writeWav (session.getAudioFolder().getChildFile (name + ".wav"), rate, 1, length,
+                                    [&] (int, juce::int64 i) { return audio[static_cast<size_t> (i)]; });
+        return test::addSourceForFile (session, ops, file, 1, length, takeNumber);
+    };
+
+    // Close mic: takes 1 and 2 full length, take 3 on top from 1.5 to 3.5 s with 0.1 s fades,
+    // and a muted take 4 over everything. The page turn (2.0-2.6 s) is in every take, but only
+    // take 3 is heard there. Room mic: one clean take.
+    const Uid close = ops.addTrack ("Close", 1, 0), room = ops.addTrack ("Room", 1, 1);
+    const Uid t1 = addTake ("Take 1", 11, true, 1), t2 = addTake ("Take 2", 12, true, 2), t3 = addTake ("Take 3", 13, true, 3),
+              t4 = addTake ("Take 4", 14, true, 4), roomTake = addTake ("Room", 15, false, 3);
+    for (auto take : { t1, t2 })
+    {
+        ClipData c;
+        c.source = take;
+        c.length = length;
+        REQUIRE (ops.addClip (close, c) != 0);
+    }
+    {
+        ClipData c;
+        c.source = t3;
+        c.start = c.offset = 72000;
+        c.length = 96000;
+        c.fadeIn = c.fadeOut = 4800;
+        REQUIRE (ops.addClip (close, c) != 0);
+        ClipData m;
+        m.source = t4;
+        m.length = length;
+        const auto muted = ops.addClip (close, m);
+        REQUIRE (muted != 0);
+        ops.setClipMuted (muted, true);
+        ClipData r;
+        r.source = roomTake;
+        r.length = length;
+        REQUIRE (ops.addClip (room, r) != 0);
+    }
+    REQUIRE (ws.saveSession().wasOk());
+
+    // Only what is heard is analysed: take 1 is hidden by take 2 everywhere, take 4 is muted.
+    repair.analyseComp();
+    REQUIRE (pumpUntil ([&] { return repair.getCompState() == RepairService::State::analysed; }));
+    CHECK (repair.getState (t1) == RepairService::State::notAnalysed);
+    CHECK (repair.getState (t4) == RepairService::State::notAnalysed);
+    CHECK (repair.getState (t2) == RepairService::State::analysed);
+    CHECK (repair.getState (t3) == RepairService::State::analysed);
+    CHECK (repair.getState (roomTake) == RepairService::State::analysed);
+
+    // Finding noises isn't an edit: the session stays saved.
+    CHECK_FALSE (session.hasUnsavedChanges());
+
+    // The page turn is listed once, through take 3.
+    const auto events = repair.getCompEvents();
+    for (const auto& e : events)
+        UNSCOPED_INFO (RepairService::kindName (e.kind) << " " << e.start / rate << "-" << e.end / rate << " s, source " << e.places[0].source);
+    REQUIRE (events.size() == 1);
+    REQUIRE (events[0].places.size() == 1);
+    CHECK (events[0].places[0].source == t3);
+    CHECK (events[0].places[0].track == close);
+
+    // Healing it repairs take 3 where it was found and the room mic over the same time; the
+    // hidden takes are left alone.
+    REQUIRE (repair.healEvents ({ events[0].id }, {}).size() == 1);
+    CHECK (repair.getEdit (t3).heals.size() == 1);
+    REQUIRE (repair.getEdit (roomTake).heals.size() == 1);
+    CHECK (repair.getEdit (roomTake).heals[0].range.start == events[0].start);
+    CHECK (repair.getEdit (roomTake).heals[0].range.end == events[0].end);
+    CHECK (repair.getEdit (t1).heals.empty());
+    CHECK (repair.getEdit (t2).heals.empty());
+    CHECK (repair.getEdit (t4).heals.empty());
+    const auto heals = repair.getHeals();
+    REQUIRE (heals.size() == 1);
+    CHECK (heals[0].tracks.size() == 2);
+
+    // A box over the crossfade into take 3 lands on both takes heard there.
+    REQUIRE (repair.heal ({ close }, 70000, 80000, 0.0f, 0.0f, {}).isNotEmpty());
+    CHECK (repair.getEdit (t2).heals.size() == 1);
+    CHECK (repair.getEdit (t2).heals[0].range.end == 76800);
+    CHECK (repair.getEdit (t3).heals.size() == 2);
+    CHECK (repair.getEdit (t3).heals[1].range.start == 72000);
+    CHECK (repair.getEdit (t1).heals.empty());
+
+    // Noise reduction is a track setting: every take gets it, heard or not.
+    RepairService::NoiseSettings noise;
+    noise.enabled = true;
+    repair.setNoise ({ close }, noise);
+    CHECK (repair.getEdit (t1).noise.enabled);
+    CHECK (repair.getEdit (t2).noise.enabled);
+    CHECK (repair.getEdit (t3).noise.enabled);
+    CHECK_FALSE (repair.getEdit (roomTake).noise.enabled);
+
+    // Renders aren't edits either; and they're kept with the session without asking to save.
+    REQUIRE (ws.saveSession().wasOk());
+    for (auto take : { t3, roomTake })
+    {
+        std::optional<juce::Result> rendered;
+        repair.renderNow (take, [&] (juce::Result r) { rendered = r; });
+        REQUIRE (pumpUntil ([&] { return rendered.has_value(); }));
+        REQUIRE (rendered->wasOk());
+        REQUIRE (session.getRepairState (take).renderIsCurrent());
+    }
+    CHECK_FALSE (session.hasUnsavedChanges());
+    const auto file = session.getFile();
+    const auto renderedT3 = session.getRepairState (t3).renderedSource;
+    REQUIRE (ws.openSession (file).wasOk());
+    CHECK (ws.getSession().getRepairState (t3).renderedSource == renderedT3);
+    CHECK (ws.getRepair().getState (roomTake) != RepairService::State::analysing);
+    CHECK (ws.getRepair().getAnalysis (roomTake) != nullptr);
+}
+
 #if FERMATA_HAS_PITCHCORE
 TEST_CASE ("Pitch correction is applied over the repaired audio, and follows the A/B switch", "[repair][pitch]")
 {

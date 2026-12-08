@@ -20,12 +20,46 @@ namespace
         return {};
     }
 
+    /** Leaves out what the services cache in the session (analysis files, renders): finding or
+        rebuilding them is not a change the user made. */
+    void removeCaches (juce::ValueTree& state)
+    {
+        auto sources = state.getChildWithName (ids::SOURCES);
+        for (int i = sources.getNumChildren(); --i >= 0;)
+        {
+            auto src = sources.getChild (i);
+            if (src.hasProperty (ids::renderOf))
+            {
+                sources.removeChild (i, nullptr);
+                continue;
+            }
+            for (const auto& node : { ids::PITCH, ids::REPAIR })
+            {
+                auto n = src.getChildWithName (node);
+                if (! n.isValid())
+                    continue;
+                for (const auto& p : { ids::analysisFile, ids::analysisVersion, ids::renderedSource, ids::renderedEditsHash })
+                    n.removeProperty (p, nullptr);
+                if (n.getNumProperties() == 0 && n.getNumChildren() == 0)
+                    src.removeChild (n, nullptr);
+            }
+        }
+    }
+
     juce::String hashOfContent (const juce::ValueTree& state)
     {
         auto copy = state.createCopy();
         copy.removeChild (copy.getChildWithName (ids::UI_STATE), nullptr);
         copy.removeProperty (ids::nextUid, nullptr); // allocation alone isn't a user-visible change
         copy.removeProperty (ids::compareOriginal, nullptr); // transient A/B switch
+        removeCaches (copy);
+        return juce::String (copy.toXmlString().hashCode64());
+    }
+
+    juce::String hashOfAll (const juce::ValueTree& state)
+    {
+        auto copy = state.createCopy();
+        copy.removeProperty (ids::compareOriginal, nullptr);
         return juce::String (copy.toXmlString().hashCode64());
     }
 }
@@ -214,9 +248,17 @@ bool Session::hasUnsavedChanges() const
     return hashOfContent (state) != savedXmlHash;
 }
 
+juce::Result Session::saveIfOnlyCachesChanged()
+{
+    if (sessionFile == juce::File() || hasUnsavedChanges() || hashOfAll (state) == savedAllHash)
+        return juce::Result::ok();
+    return save();
+}
+
 void Session::markSaved()
 {
     savedXmlHash = hashOfContent (state);
+    savedAllHash = hashOfAll (state);
 }
 
 double Session::getSampleRate() const

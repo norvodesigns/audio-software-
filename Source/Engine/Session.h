@@ -232,8 +232,13 @@ public:
     juce::File resolvePath (const juce::String& relativePath) const;
     juce::String makeRelativePath (const juce::File& file) const;
 
-    /** True if there are changes since the last save or load. */
+    /** True if there are changes since the last save or load. What the services cache in the
+        session (analysis files, rendered audio) doesn't count. */
     bool hasUnsavedChanges() const;
+
+    /** Saves the session if the only changes since the last save are caches, so that analyses and
+        renders are found again next time without asking the user to save. */
+    juce::Result saveIfOnlyCachesChanged();
 
     //==============================================================================
     juce::ValueTree& getState() noexcept              { return state; }
@@ -299,7 +304,7 @@ private:
     juce::UndoManager undoManager { 0, 500 };
     juce::File sessionFile;
     int savedTransactionMarker = 0;
-    juce::String savedXmlHash;
+    juce::String savedXmlHash, savedAllHash;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Session)
 };

@@ -112,3 +112,38 @@ TEST_CASE("Noises are found and named", "[analysis][detect]") {
     CHECK(named >= 6);
     CHECK(a.events.size() <= planted.size() + 1);
 }
+
+TEST_CASE("Notes that start after a rest aren't clicks", "[analysis][detect]") {
+    // Short notes with 50 ms (and, like spiccato, 8 ms) attacks every 0.6 s, after digital silence
+    // or room noise.
+    for (double attack : {0.05, 0.008})
+        for (bool silence : {true, false}) {
+            const size_t n = static_cast<size_t>(15.0 * sr);
+            std::vector<float> x(n, 0.0f);
+            tools::Rng rng(5);
+            const auto room = tools::roomNoise(sr, n, rng);
+            if (!silence)
+                for (size_t i = 0; i < n; ++i) x[i] = static_cast<float>(0.0005 * room[i]);
+            const double freqs[] = {392.0, 440.0, 493.9, 523.3, 587.3, 659.3};
+            int note = 0;
+            for (double t0 = 0.3; t0 + 0.5 < 15.0; t0 += 0.6, ++note) {
+                const double f0 = freqs[note % 6], len = 0.4;
+                const auto s0 = static_cast<size_t>(t0 * sr);
+                for (size_t i = 0; i < static_cast<size_t>(len * sr); ++i) {
+                    const double t = static_cast<double>(i) / sr;
+                    const double env = std::min({1.0, t / attack, (len - t) / 0.05});
+                    double s = 0.0;
+                    for (int h = 1; h <= 12; ++h) s += std::sin(2.0 * 3.14159265358979 * h * f0 * t) / h;
+                    x[s0 + i] += static_cast<float>(0.1 * env * s);
+                }
+            }
+            const auto a = analyse(x.data(), static_cast<SampleIndex>(n), sr);
+            int clicks = 0;
+            for (const auto& e : a.events) {
+                UNSCOPED_INFO(toString(e.kind) << " at " << e.range.start / sr << " s, " << e.levelDb << " dB");
+                clicks += e.kind == EventKind::click ? 1 : 0;
+            }
+            INFO("attack " << attack * 1000 << " ms, " << (silence ? "digital silence" : "room noise") << " between notes");
+            CHECK(clicks == 0);
+        }
+}

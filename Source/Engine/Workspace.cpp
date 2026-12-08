@@ -48,6 +48,8 @@ Workspace::~Workspace()
     stopTimer();
     if (engine->isRecording())
         engine->stop();
+    if (session != nullptr)
+        session->saveIfOnlyCachesChanged();
     practice->setSession (nullptr);
     pitch->setSession (nullptr, nullptr);
     repair->setSession (nullptr, nullptr);
@@ -117,6 +119,10 @@ void Workspace::attachSession (std::unique_ptr<Session> newSession)
     if (engine->isPlaying())
         engine->stop();
 
+    // Analyses and renders made while it was open are kept with the session being closed.
+    if (session != nullptr)
+        session->saveIfOnlyCachesChanged();
+
     engine->setSession (nullptr, nullptr);
     waveforms->setSession (nullptr);
     practice->setSession (nullptr);
@@ -180,6 +186,10 @@ juce::Result Workspace::newSession (const juce::File& parentFolder, const juce::
 
 juce::Result Workspace::openSession (const juce::File& file)
 {
+    // Before reading it: reopening the same session must find what was cached while it was open.
+    if (session != nullptr)
+        session->saveIfOnlyCachesChanged();
+
     juce::String error;
     auto s = Session::load (file, error);
     if (s == nullptr)
@@ -274,6 +284,10 @@ void Workspace::timerCallback()
     {
         if (auto xml = session->getState().createXml())
             xml->writeTo (getAutosaveFileFor (session->getFile()));
+    }
+    else if (sessionHasFile())
+    {
+        session->saveIfOnlyCachesChanged();
     }
 }
 
