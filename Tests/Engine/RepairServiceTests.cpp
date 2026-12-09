@@ -554,11 +554,14 @@ TEST_CASE ("Jobs that make the same folder at the same moment all succeed", "[re
         std::atomic<int> ready { 0 }, succeeded { 0 };
         std::vector<std::thread> pool;
         for (int t = 0; t < threads; ++t)
-            pool.emplace_back ([&]
+            // Each thread gets its own copy of the File: on Windows, juce::String::toWideCharPointer()
+            // writes its conversion into the string's own buffer, so one String must never be used
+            // by several threads at once (the jobs in the app each have their own copy too).
+            pool.emplace_back ([&, folder = dir]
             {
                 ++ready;
                 while (ready.load() < threads) {}
-                if (fermata::ensureDirectory (dir))
+                if (fermata::ensureDirectory (folder))
                     ++succeeded;
             });
         for (auto& t : pool)
