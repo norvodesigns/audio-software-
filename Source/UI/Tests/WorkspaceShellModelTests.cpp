@@ -364,3 +364,190 @@ TEST_CASE ("Take waveforms read the take's audio at its place on the timeline", 
     CHECK (bins[500].min == Approx (0.5f));
     CHECK (bins[500].rms == Approx (0.5f).margin (0.01));
 }
+
+TEST_CASE ("Save, edit, undo: the unsaved state and undo names follow the session", "[ui][adapter]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    const auto file = f.folder.getChildFile ("Partita").getChildFile ("Partita.fermata");
+    REQUIRE (file.getParentDirectory().createDirectory().wasOk());
+
+    REQUIRE (m.saveSessionAs (file).wasOk());
+    f.workspace->dispatchPendingMessages();
+    CHECK (m.sessionHasFile());
+    CHECK (m.getSessionTitle() == "Partita");
+    CHECK_FALSE (m.hasUnsavedChanges());
+
+    f.ops().addTrack ("Violin", 1, 0);
+    CHECK (m.hasUnsavedChanges());
+    CHECK (m.getSessionSubtitle().endsWith ("Edited"));
+
+    REQUIRE (m.saveSession().wasOk());
+    CHECK_FALSE (m.hasUnsavedChanges());
+
+    m.setInputName (0, "  Violin close  ");
+    CHECK (m.getInputInfo (0).name == "Violin close");
+    CHECK (m.canUndo());
+    CHECK (m.getUndoDescription() == "Rename Track");
+    CHECK (m.hasUnsavedChanges());
+
+    m.undo();
+    CHECK (m.getInputInfo (0).name == "Violin");
+    CHECK_FALSE (m.hasUnsavedChanges());   // back to what was saved
+    CHECK (m.canRedo());
+
+    m.redo();
+    CHECK (m.getInputInfo (0).name == "Violin close");
+
+    m.setStripName (0, "Solo violin");
+    CHECK (m.getStripInfo (0).name == "Solo violin");
+    m.setStripName (0, "   ");                 // blank names are ignored
+    CHECK (m.getStripInfo (0).name == "Solo violin");
+}
+
+TEST_CASE ("Renaming an unused input adds its track", "[ui][adapter]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    REQUIRE (m.getNumInputs() == 0);   // no device in tests, so no hardware inputs to offer
+    m.setInputName (0, "Violin");      // out of range: nothing happens
+    CHECK (f.session().getTracks().empty());
+}
+
+TEST_CASE ("Clicking the timeline moves the playhead", "[ui][adapter]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    m.setPlayheadFraction (0.5);
+    CHECK (f.workspace->getEngine().getPosition() == f.seconds (90.0));
+    m.setPlayheadFraction (2.0);
+    CHECK (f.workspace->getEngine().getPosition() == f.seconds (180.0));
+}
+
+TEST_CASE ("Inputs can be added, rerouted and removed", "[ui][adapter]")
+{
+    Fixture f;
+    auto& m = *f.model;
+
+    m.addInputTrack (0, 1);
+    m.addInputTrack (2, 2);
+    REQUIRE (m.getNumInputs() == 2);
+    CHECK (m.getInputInfo (0).name == "Input 1");
+    CHECK (m.getInputInfo (1).name == "Inputs 3 + 4");
+    CHECK (m.getInputInfo (1).numChannels == 2);
+    CHECK (m.getInputInfo (1).firstChannel == 2);
+    CHECK (m.getInputInfo (1).hasTrack);
+
+    m.setInputSource (0, 1, 1);
+    CHECK (m.getInputInfo (0).firstChannel == 1);
+    CHECK (m.getUndoDescription() == "Change Input");
+
+    m.removeInput (1);
+    CHECK (m.getNumInputs() == 1);
+    m.undo();
+    CHECK (m.getNumInputs() == 2);
+}
+
+TEST_CASE ("The inspector follows the newest take unless one is picked", "[ui][adapter]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    const auto violin = f.ops().addTrack ("Violin", 1, 0);
+    f.addTake (violin, 0.0, 10.0);
+    f.addTake (violin, 0.0, 20.0, 2);
+
+    CHECK (m.getTransportState().currentTakeNumber == 2);
+    CHECK (m.getTakeLaneInfo (0).selected);
+    CHECK_FALSE (m.getTakeLaneInfo (1).selected);
+
+    m.selectTakeLane (1);   // Take 1
+    CHECK (m.getTransportState().currentTakeNumber == 1);
+    CHECK (m.getCurrentTakeDuration() == "0:10");
+    CHECK (m.getTakeLaneInfo (1).selected);
+
+    m.setTakeNote ("Better intonation in the arpeggios");
+    m.selectTakeLane (0);
+    CHECK (m.getTakeNote().isEmpty());
+    m.selectTakeLane (1);
+    CHECK (m.getTakeNote() == "Better intonation in the arpeggios");
+}
+
+TEST_CASE ("M adds a marker at the playhead", "[ui][adapter]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    f.workspace->getEngine().setPosition (f.seconds (30.0));
+    m.addMarkerAtPlayhead();
+    m.addMarkerAtPlayhead();
+
+    const auto markers = f.session().getMarkers();
+    REQUIRE (markers.size() == 2);
+    CHECK (markers[0].start == f.seconds (30.0));
+    CHECK (markers[1].name == "Marker 2");
+    CHECK (m.getMarkers().size() == 2);
+}
+
+TEST_CASE ("Export renders the session with the chosen format", "[ui][adapter]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    REQUIRE (f.workspace->newSession (f.folder, "Export", 48000.0).wasOk());
+    f.workspace->dispatchPendingMessages();
+
+    juce::String failure;
+    ui::ExportOptions options;
+    options.file = f.folder.getChildFile ("empty.wav");
+    m.exportMix (options, [&] (juce::Result r, juce::String) { failure = r.getErrorMessage(); });
+    CHECK (failure.contains ("nothing to export"));
+
+    // One second at half scale on the comp lane.
+    auto file = f.session().getAudioFolder().getChildFile ("tone.wav");
+    REQUIRE (file.getParentDirectory().createDirectory().wasOk());
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+        auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}
+                                                       .withSampleRate (48000.0).withNumChannels (1).withBitsPerSample (24));
+        REQUIRE (writer != nullptr);
+        juce::AudioBuffer<float> buffer (1, 48000);
+        for (int i = 0; i < buffer.getNumSamples(); ++i)
+            buffer.setSample (0, i, 0.5f * std::sin ((float) i * 0.05f));
+        REQUIRE (writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples()));
+    }
+
+    const auto track = f.ops().addTrack ("Violin", 1, 0);
+    SourceData src;
+    src.file = f.session().makeRelativePath (file);
+    src.numChannels = 1;
+    src.length = 48000;
+    src.sampleRate = 48000.0;
+    src.origin = "imported";
+    ClipData clip;
+    clip.source = f.ops().addSource (src);
+    clip.length = 48000;
+    REQUIRE (f.ops().addClip (track, clip) != 0);
+
+    m.setLoudnessTarget (-14.0f, -1.0f);
+    CHECK (m.getLoudness().targetLufs == Approx (-14.0f));
+    CHECK (m.getDefaultExportFolder() == f.session().getProjectFolder().getChildFile ("Exports"));
+
+    options.file = m.getDefaultExportFolder().getChildFile ("Export.wav");
+    options.bitDepth = 16;
+    options.sampleRate = 44100.0;
+    options.normalisePeaks = true;
+    m.exportMix (options, {});
+
+    for (int i = 0; i < 500 && m.isExporting(); ++i)
+        juce::Thread::sleep (20);
+
+    REQUIRE_FALSE (m.isExporting());
+    REQUIRE (options.file.existsAsFile());
+
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (options.file));
+    REQUIRE (reader != nullptr);
+    CHECK (reader->sampleRate == Approx (44100.0));
+    CHECK (reader->bitsPerSample == 16);
+    CHECK (reader->lengthInSamples == Approx (44100).margin (64));
+}

@@ -118,4 +118,23 @@ public:
     void paint (juce::Graphics&) override;
 };
 
+//==============================================================================
+/** Edits a name in place: a text field over the name, Return or clicking away commits,
+    Escape cancels. Used for track names on input cards and mixer strips. */
+class InlineRename
+{
+public:
+    InlineRename() = default;
+    ~InlineRename();
+
+    std::function<void (const juce::String&)> onCommit;
+
+    void begin (juce::Component& parent, juce::Rectangle<int> area, const juce::String& text, const juce::Font&);
+    bool isActive() const noexcept { return editor != nullptr; }
+
+private:
+    void finish (bool commit);
+    std::unique_ptr<juce::TextEditor> editor;
+};
+
 } // namespace fermata::ui

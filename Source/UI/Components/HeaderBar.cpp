@@ -99,11 +99,74 @@ void HeaderBar::setWorkspace (int index, juce::NotificationType n)
     workspaces.setSelectedIndex (index, n);
 }
 
+juce::Rectangle<int> HeaderBar::getMenuArea() const
+{
+    const auto r = getLocalBounds().reduced (20, 0);
+    auto w = juce::GlyphArrangement::getStringWidth (Typography::display (26.0f), "Fermata") + 14.0f
+           + juce::GlyphArrangement::getStringWidth (Typography::ui (13.0f), sessionTitle);
+
+    if (sessionSubtitle.isNotEmpty())
+        w += juce::GlyphArrangement::getStringWidth (Typography::ui (13.0f), juce::String (juce::CharPointer_UTF8 (" \xc2\xb7 ")) + sessionSubtitle);
+
+    w += 22.0f;   // chevron
+    const auto limit = workspaces.getX() - 16 - r.getX();
+    return juce::Rectangle<int> (r.getX() - 8, (getHeight() - 36) / 2, juce::jmin (juce::roundToInt (w) + 16, limit + 8), 36);
+}
+
+void HeaderBar::mouseMove (const juce::MouseEvent& e)
+{
+    const auto over = getMenuArea().contains (e.getPosition());
+
+    if (over != menuHover)
+    {
+        menuHover = over;
+        setMouseCursor (over ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+        repaint (getMenuArea());
+    }
+}
+
+void HeaderBar::mouseExit (const juce::MouseEvent&)
+{
+    if (menuHover)
+    {
+        menuHover = false;
+        setMouseCursor (juce::MouseCursor::NormalCursor);
+        repaint (getMenuArea());
+    }
+}
+
+void HeaderBar::mouseDown (const juce::MouseEvent& e)
+{
+    const auto area = getMenuArea();
+
+    if (area.contains (e.getPosition()) && onMenuRequested)
+        onMenuRequested (localAreaToGlobal (area));
+}
+
 void HeaderBar::paint (juce::Graphics& g)
 {
     g.fillAll (palette::chrome);
     g.setColour (palette::hairline);
     g.fillRect (getLocalBounds().removeFromBottom (1));
+
+    const auto menuArea = getMenuArea();
+
+    if (menuHover)
+    {
+        g.setColour (palette::raised);
+        g.fillRoundedRectangle (menuArea.toFloat(), radius::control);
+    }
+
+    // Chevron: the session name opens the app's menus
+    {
+        const auto cx = (float) menuArea.getRight() - 16.0f, cy = (float) menuArea.getCentreY() + 1.0f;
+        juce::Path chevron;
+        chevron.startNewSubPath (cx - 4.0f, cy - 2.0f);
+        chevron.lineTo (cx, cy + 2.0f);
+        chevron.lineTo (cx + 4.0f, cy - 2.0f);
+        g.setColour (menuHover ? palette::text : palette::textSubtle);
+        g.strokePath (chevron, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
 
     auto r = getLocalBounds().reduced (20, 0);
     const auto baseline = (float) getHeight() * 0.5f + 8.0f;

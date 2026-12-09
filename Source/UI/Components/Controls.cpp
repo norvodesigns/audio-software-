@@ -384,4 +384,44 @@ void Fader::paint (juce::Graphics& g)
     }
 }
 
+//==============================================================================
+InlineRename::~InlineRename()
+{
+    editor = nullptr;
+}
+
+void InlineRename::begin (juce::Component& parent, juce::Rectangle<int> area, const juce::String& text, const juce::Font& font)
+{
+    finish (false);
+
+    editor = std::make_unique<juce::TextEditor>();
+    editor->setFont (font);
+    editor->setText (text, false);
+    editor->setIndents (6, 0);
+    editor->setJustification (juce::Justification::centredLeft);
+    editor->setBounds (area.expanded (6, 4));
+    editor->onReturnKey = [this] { finish (true); };
+    editor->onEscapeKey = [this] { finish (false); };
+    editor->onFocusLost = [this] { finish (true); };
+    parent.addAndMakeVisible (*editor);
+    editor->grabKeyboardFocus();
+    editor->selectAll();
+}
+
+void InlineRename::finish (bool commit)
+{
+    if (editor == nullptr)
+        return;
+
+    const auto text = editor->getText().trim();
+
+    // The editor may be inside one of its own callbacks, so it is deleted later.
+    auto* old = editor.release();
+    old->setVisible (false);
+    juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<juce::TextEditor> (old)] { delete safe.getComponent(); });
+
+    if (commit && text.isNotEmpty() && onCommit)
+        onCommit (text);
+}
+
 } // namespace fermata::ui
