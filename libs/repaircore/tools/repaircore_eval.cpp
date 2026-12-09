@@ -217,7 +217,9 @@ int main(int argc, char** argv) {
     const Analysis cleanA = analyse(cleanMono.data(), n, sr);
     std::printf("room tone:");
     for (double hz : {100.0, 300.0, 1000.0, 3000.0, 8000.0}) std::printf(" %.0f Hz %.1f dB", hz, cleanA.roomTone.levelAt(static_cast<float>(hz)));
-    std::printf("\nfound in the recording as it is: %zu\n", cleanA.events.size());
+    // In a clean recording these are false alarms (unless it really has noises): see the summary.
+    std::printf("\nfound in the recording as it is: %zu (%.1f per minute)\n", cleanA.events.size(),
+                static_cast<double>(cleanA.events.size()) / (static_cast<double>(n) / sr / 60.0));
     for (const auto& e : cleanA.events)
         std::printf("  %-9s %7.3f-%7.3f s  %5.0f-%5.0f Hz  %+5.1f dB  conf %.2f\n", toString(e.kind), e.range.start / sr, e.range.end / sr,
                     e.lowHz, e.highHz > 0 ? e.highHz : sr / 2, e.levelDb, e.confidence);
@@ -302,6 +304,8 @@ int main(int argc, char** argv) {
     std::printf("  total     found %d/%d (%.0f %%), named right %d (%.0f %% of found), other detections %d (%.1f per minute)\n", found,
                 totalPlanted, 100.0 * found / totalPlanted, named, 100.0 * named / std::max(1, found), extra,
                 extra / (seeds * n / sr / 60.0));
+    std::printf("  (other detections leave out what was already found in the recording as it is: %zu, %.1f per minute)\n",
+                cleanA.events.size(), static_cast<double>(cleanA.events.size()) / (static_cast<double>(n) / sr / 60.0));
 
     std::printf("\nheal (noise left vs the recording without it; dB change):\n");
     for (const auto& [k, h] : heal)
