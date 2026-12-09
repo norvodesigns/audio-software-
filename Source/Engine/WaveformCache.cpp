@@ -1,4 +1,5 @@
 #include "WaveformCache.h"
+#include "JobQueue.h"
 
 namespace fermata
 {
@@ -166,7 +167,8 @@ void PeakPyramid::getBins (int channel, SampleTime startSample, double samplesPe
 
 bool PeakPyramid::saveTo (const juce::File& cacheFile, const juce::File& audioFile) const
 {
-    cacheFile.getParentDirectory().createDirectory();
+    if (! ensureDirectory (cacheFile.getParentDirectory()))
+        return false;
     juce::TemporaryFile temp (cacheFile);
 
     {

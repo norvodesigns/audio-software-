@@ -206,7 +206,7 @@ std::shared_ptr<Job> PitchService::analyse (Uid source, Instrument instrument, s
             mono = {};
 
             const auto bytes = pitchcore::toBinary (*analysis);
-            if (! file.getParentDirectory().createDirectory())
+            if (! ensureDirectory (file.getParentDirectory()))
                 return juce::Result::fail ("Can't create " + file.getParentDirectory().getFullPathName());
 
             juce::TemporaryFile temp (file);
@@ -531,7 +531,7 @@ void PitchService::startRender (Uid source)
 
             const pitchcore::PreparedRender prepared (*analysis, curve);
 
-            if (! out.getParentDirectory().createDirectory())
+            if (! ensureDirectory (out.getParentDirectory()))
                 return juce::Result::fail ("Can't create " + out.getParentDirectory().getFullPathName());
 
             juce::TemporaryFile temp (out);

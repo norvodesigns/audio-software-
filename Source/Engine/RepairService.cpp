@@ -534,7 +534,7 @@ std::shared_ptr<Job> RepairService::analyse (Uid source, std::function<void (juc
                                      }));
             mono = {};
 
-            if (! file.getParentDirectory().createDirectory())
+            if (! ensureDirectory (file.getParentDirectory()))
                 return juce::Result::fail ("Can't create " + file.getParentDirectory().getFullPathName());
 
             juce::TemporaryFile temp (file);
@@ -1283,7 +1283,7 @@ void RepairService::startRender (Uid source)
                 return juce::Result::ok();
             }
 
-            if (! out.getParentDirectory().createDirectory())
+            if (! ensureDirectory (out.getParentDirectory()))
                 return juce::Result::fail ("Can't create " + out.getParentDirectory().getFullPathName());
 
             juce::TemporaryFile temp (out);
