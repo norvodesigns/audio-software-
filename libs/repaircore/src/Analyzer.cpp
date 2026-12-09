@@ -87,6 +87,9 @@ struct Segment {
     std::array<double, kNumBands> addedDb{};     // mean power the noise adds, per band
     SampleIndex coreFrames = 0;                  // frames above the threshold (not the widened tails)
     double peakTotalJump = 0.0;  // how far the whole spectrum rises above its background
+    SampleIndex peakFrame = 0;   // where the noise is loudest (power added above 150 Hz)
+    SampleIndex loudFrames = 0;  // frames within 6 dB of that peak
+    SampleIndex firstLoud = 0, lastLoud = 0;
 };
 
 }  // namespace
@@ -371,6 +374,24 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
             }
             for (SampleIndex t = a0; t <= a1; ++t)
                 seg.peakTotalJump = std::max(seg.peakTotalJump, totalLevels[static_cast<size_t>(t)] - totalBg[static_cast<size_t>(t)]);
+            {
+                std::vector<double> noisePower;
+                for (SampleIndex t = a0; t <= a1; ++t) {
+                    double sumPower = 0.0;
+                    for (int b = kLow; b < kNumBands; ++b)
+                        if (edge[static_cast<size_t>(b + 1)] > edge[static_cast<size_t>(b)]) sumPower += added(t, b);
+                    noisePower.push_back(sumPower);
+                }
+                const auto peak = std::max_element(noisePower.begin(), noisePower.end());
+                seg.peakFrame = a0 + static_cast<SampleIndex>(peak - noisePower.begin());
+                seg.firstLoud = seg.lastLoud = seg.peakFrame;
+                for (size_t i = 0; i < noisePower.size(); ++i)
+                    if (noisePower[i] >= 0.25 * *peak) {
+                        ++seg.loudFrames;
+                        seg.firstLoud = std::min(seg.firstLoud, a0 + static_cast<SampleIndex>(i));
+                        seg.lastLoud = std::max(seg.lastLoud, a0 + static_cast<SampleIndex>(i));
+                    }
+            }
             segments.push_back(seg);
         }
     }
@@ -404,10 +425,24 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
         // that overlaps it hears it), left to the click detector.
         const double coreSeconds = static_cast<double>(s.coreFrames) * hopSec;
         const double window = grid.fftSize / sampleRate;
+        // A click lights up every frame whose window reaches it (and a loud one rises above the
+        // threshold even at the window's edges), so a noise around a click has to stand out for
+        // a while in frames that don't hear the click.
+        const auto pad = static_cast<SampleIndex>(0.01 * sampleRate);
+        auto hearsClick = [&](SampleIndex t) {
+            const SampleIndex centre = t * grid.hop;
+            for (const auto& c : clicks)
+                if (c.range.start < centre + grid.fftSize / 2 + pad && c.range.end > centre - grid.fftSize / 2 - pad) return true;
+            return false;
+        };
         bool hasClick = false;
-        for (const auto& c : clicks)
-            hasClick = hasClick || (c.range.end > s.firstFrame * grid.hop - grid.fftSize / 2 && c.range.start < s.lastFrame * grid.hop + grid.fftSize / 2);
-        if (coreSeconds < window + 0.03 || (hasClick && coreSeconds < window + 0.08)) continue;
+        int awayFromClicks = 0;
+        for (SampleIndex t = s.firstFrame; t <= s.lastFrame; ++t) {
+            const bool near = hearsClick(t);
+            hasClick = hasClick || near;
+            if (!near && anyExcess(t, onDb)) ++awayFromClicks;
+        }
+        if (coreSeconds < window + 0.03 || (hasClick && awayFromClicks * hopSec < 0.035)) continue;
         const double dur = static_cast<double>(s.lastFrame - s.firstFrame + 1) * hopSec;
         const auto& p = s.peakExcess;
         const auto& A = s.addedDb;  // the noise's own spectrum, by band
@@ -415,21 +450,41 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
         const double strongest = *std::max_element(p.begin(), p.end());
         const double loudest = *std::max_element(A.begin(), A.end());
 
-        // Rumble: only the lowest band, for a while.
-        if (A[kRumble] >= loudest - 0.01 && A[kMid] < A[kRumble] - 10.0 && A[kHigh] < A[kRumble] - 10.0) {
+        const double loudFor = static_cast<double>(s.loudFrames) * hopSec;
+        double strongestAbove = 0.0;  // the largest rise in any band above the rumble band
+        for (int b = kLow; b < kNumBands; ++b)
+            if (b != kAir || hasAir) strongestAbove = std::max(strongestAbove, p[static_cast<size_t>(b)]);
+
+        // Rumble: the lowest band is where the noise is loudest, and it rises far more there than
+        // anywhere above (the music in the other bands makes what the noise adds there unsure).
+        if (A[kRumble] >= loudest - 3.0
+            && ((A[kMid] < A[kRumble] - 10.0 && A[kHigh] < A[kRumble] - 10.0) || p[kRumble] >= strongestAbove + 8.0)) {
             if (settings.detectRumble && dur >= 0.3) toEvent(s, EventKind::rumble, 0.0, 200.0, p[kRumble]);
             continue;
         }
-        // Page turn: a broadband rustle reaching well above 6 kHz.
-        if (hasAir && air >= A[kMid] - 6.0 && A[kHigh] >= A[kMid] - 6.0) {
+        // Page turn: a broadband rustle reaching well above 6 kHz, with about as much there as
+        // anywhere. A long one may lean a little more to the mids.
+        if (hasAir && A[kHigh] >= A[kMid] - 8.0 && air >= A[kHigh] - 4.5
+            && (air >= loudest - 6.0 || (air >= loudest - 8.0 && dur >= 0.4))) {
             // Down to 100 Hz: paper thumps low too, and heal only takes out what the noise adds
             // (where it isn't masked), so a generous box costs nothing.
+            // Unless it is all over within about one window: then it is a click the click
+            // detector couldn't pick out of the music (placed where it is loudest).
+            if (loudFor <= 0.06 && dur <= 0.35) {
+                Segment at = s;
+                at.firstFrame = s.firstLoud;
+                at.lastFrame = s.lastLoud;
+                if (settings.detectClicks) toEvent(at, EventKind::click, 0.0, nyquist, strongest);
+                continue;
+            }
             if (settings.detectPageTurns && dur >= 0.08) toEvent(s, EventKind::pageTurn, 100.0, nyquist, strongest);
             continue;
         }
-        // Cough: a sudden loud burst in the voice's range, well above anything else here.
-        if (dur <= 1.0 && strongest >= onDb + 12.0 && s.peakTotalJump >= 6.0 && air < loudest - 6.0
-            && std::max({A[kLow], A[kMid], A[kHigh]}) >= loudest - 0.01) {
+        // Cough: a short burst in the voice's range (strongest from 600 Hz to 6 kHz, with some
+        // below), that dies away quickly, without the paper's highs. Under the music it barely
+        // lifts the total level, so it is judged by what it adds.
+        if (dur <= 0.6 && loudFor <= 0.15 && strongest >= onDb + 4.0 && air < loudest - 6.0
+            && std::max(A[kMid], A[kHigh]) >= loudest - 3.0 && A[kLow] >= loudest - 12.0) {
             if (settings.detectCoughs) toEvent(s, EventKind::cough, 100.0, 8000.0, strongest);
             continue;
         }
@@ -481,13 +536,17 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
             else
                 merged.push_back(c);
 
-        // A rapid train of clicks is a creak (or rattle), not separate clicks.
+        // A rapid train of clicks is a creak (or rattle), not separate clicks, and so is a click
+        // that crackles on for 40 ms or more (a bow click is over within about 15 ms).
         const auto trainGap = static_cast<SampleIndex>(0.08 * sampleRate);
+        const auto rattle = static_cast<SampleIndex>(0.04 * sampleRate);
         std::vector<DetectedEvent> singles;
         for (size_t i = 0; i < merged.size();) {
             size_t j = i + 1;
             while (j < merged.size() && merged[j].range.start - merged[j - 1].range.end <= trainGap) ++j;
-            if (j - i >= 4) {
+            bool rattles = false;
+            for (size_t k = i; k < j; ++k) rattles = rattles || merged[k].range.length() >= rattle;
+            if (j - i >= 3 || rattles) {
                 DetectedEvent train = merged[i];
                 for (size_t k = i + 1; k < j; ++k) absorb(train, merged[k]);
                 train.kind = EventKind::creak;
