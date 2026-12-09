@@ -23,8 +23,14 @@ public:
     std::function<void (int)> onWorkspaceChanged;
     std::function<void()> onDeviceClicked;
 
+    /** Clicking the wordmark and session name opens the app's menus below this screen area. */
+    std::function<void (juce::Rectangle<int> screenArea)> onMenuRequested;
+
     void paint (juce::Graphics&) override;
     void resized() override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+    void mouseDown (const juce::MouseEvent&) override;
 
 private:
     class DeviceChip;
@@ -33,6 +39,9 @@ private:
     juce::String sessionTitle, sessionSubtitle;
     juce::String deviceName, deviceDetail;
     bool deviceHealthy = false;
+    bool menuHover = false;
+
+    juce::Rectangle<int> getMenuArea() const;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HeaderBar)
 };

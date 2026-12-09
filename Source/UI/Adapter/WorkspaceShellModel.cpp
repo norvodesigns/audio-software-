@@ -16,6 +16,11 @@ namespace
     const juce::Identifier noteProperty  { "note" };
     const juce::Identifier verdictProperty { "verdict" };
 
+    // Mix settings kept with the session (UI state)
+    const juce::Identifier mixType { "MIX" };
+    const juce::Identifier targetLufsProperty { "targetLufs" };
+    const juce::Identifier targetTruePeakProperty { "targetTruePeak" };
+
     const juce::String dot (juce::CharPointer_UTF8 (" \xc2\xb7 "));
     const juce::String enDash (juce::CharPointer_UTF8 ("\xe2\x80\x93"));
 
@@ -278,6 +283,8 @@ WorkspaceShellModel::~WorkspaceShellModel()
 //==============================================================================
 void WorkspaceShellModel::attachToSession()
 {
+    selectedTake = 0;
+
     // A gesture belongs to the EditOps of the session it started in; if that session has gone,
     // its EditOps has too, so the gesture must not touch it again.
     if (gesture != nullptr)
@@ -317,6 +324,9 @@ void WorkspaceShellModel::changeListenerCallback (juce::ChangeBroadcaster* sourc
     else
     {
         lanesDirty = true;   // transport: a recording started or stopped
+
+        if (engine().isRecording())
+            selectedTake = 0;  // the inspector follows the new take
     }
 }
 
@@ -331,6 +341,8 @@ bool WorkspaceShellModel::isUiState (const juce::ValueTree& tree) const
 
 void WorkspaceShellModel::valueTreePropertyChanged (juce::ValueTree& tree, const juce::Identifier& property)
 {
+    changedSinceCheck = true;
+
     if (isUiState (tree))
         return;
 
@@ -351,24 +363,32 @@ void WorkspaceShellModel::valueTreePropertyChanged (juce::ValueTree& tree, const
 
 void WorkspaceShellModel::valueTreeChildAdded (juce::ValueTree& parent, juce::ValueTree& child)
 {
+    changedSinceCheck = true;
+
     if (! isUiState (parent) && ! child.hasType (ids::UI_STATE))
         structureChanged();
 }
 
 void WorkspaceShellModel::valueTreeChildRemoved (juce::ValueTree& parent, juce::ValueTree& child, int)
 {
+    changedSinceCheck = true;
+
     if (! isUiState (parent) && ! child.hasType (ids::UI_STATE))
         structureChanged();
 }
 
 void WorkspaceShellModel::valueTreeChildOrderChanged (juce::ValueTree& parent, int, int)
 {
+    changedSinceCheck = true;
+
     if (! isUiState (parent))
         structureChanged();
 }
 
 void WorkspaceShellModel::valueTreeRedirected (juce::ValueTree&)
 {
+    changedSinceCheck = true;
+
     structureChanged();
 }
 
@@ -395,11 +415,13 @@ juce::String WorkspaceShellModel::getSessionTitle() const
 juce::String WorkspaceShellModel::getSessionSubtitle() const
 {
     const auto takes = session().getLastTakeNumber();
+    auto text = takes == 0 ? juce::String ("No takes yet")
+                           : (takes == 1 ? juce::String ("1 take") : juce::String (takes) + " takes");
 
-    if (takes == 0)
-        return "No takes yet";
+    if (workspace.sessionHasFile() && hasUnsavedChanges())
+        text << dot << "Edited";
 
-    return takes == 1 ? juce::String ("1 take") : juce::String (takes) + " takes";
+    return text;
 }
 
 juce::String WorkspaceShellModel::getDeviceName() const
@@ -454,6 +476,79 @@ void WorkspaceShellModel::showAudioSettings()
     options.useNativeTitleBar = true;
     options.resizable = false;
     audioSettingsWindow = options.launchAsync();
+}
+
+//==============================================================================
+bool WorkspaceShellModel::hasUnsavedChanges() const
+{
+    // Session::hasUnsavedChanges hashes the whole session, so it only runs when something
+    // changed, and at most once a second while edits keep coming (they count as unsaved
+    // meanwhile; an undo back to the saved state is caught by the next check).
+    const auto now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+
+    if (unsavedCheckedAt >= 0.0 && ! changedSinceCheck)
+        return unsavedCache;
+
+    if (unsavedCheckedAt >= 0.0 && now - unsavedCheckedAt < 1.0)
+        return true;
+
+    unsavedCheckedAt = now;
+    changedSinceCheck = false;
+    unsavedCache = session().hasUnsavedChanges();
+    return unsavedCache;
+}
+
+double WorkspaceShellModel::getPreferredSampleRate() const
+{
+    const auto status = engine().getDeviceStatus();
+    return status.open && status.sampleRate > 0 ? status.sampleRate : sampleRate();
+}
+
+juce::Result WorkspaceShellModel::newSession (const juce::String& name, double rate)
+{
+    auto r = workspace.newSession (getProjectsFolder(), name, rate);
+    unsavedCheckedAt = -1.0;
+    return r;
+}
+
+juce::Result WorkspaceShellModel::openSession (const juce::File& file)
+{
+    auto r = workspace.openSession (file);
+    unsavedCheckedAt = -1.0;
+    return r;
+}
+
+juce::Result WorkspaceShellModel::saveSession()
+{
+    auto r = workspace.saveSession();
+    unsavedCheckedAt = -1.0;
+    return r;
+}
+
+juce::Result WorkspaceShellModel::saveSessionAs (const juce::File& file)
+{
+    auto r = workspace.saveSessionAs (file);
+    unsavedCheckedAt = -1.0;
+    return r;
+}
+
+void WorkspaceShellModel::importAudio (const juce::Array<juce::File>& files, std::function<void (juce::Result)> done)
+{
+    workspace.importFiles (files, 0, engine().getPosition(), std::move (done));
+}
+
+void WorkspaceShellModel::undo()
+{
+    endGesture();
+    ops().undo();
+    unsavedCheckedAt = -1.0;
+}
+
+void WorkspaceShellModel::redo()
+{
+    endGesture();
+    ops().redo();
+    unsavedCheckedAt = -1.0;
 }
 
 //==============================================================================
@@ -519,6 +614,10 @@ InputInfo WorkspaceShellModel::getInputInfo (int input) const
 
     const auto& slot = slots[(size_t) input];
     InputInfo info;
+
+    info.hasTrack = slot.track != 0;
+    info.firstChannel = slot.hardwareInput;
+    info.numChannels = slot.numChannels;
 
     if (slot.track != 0)
     {
@@ -586,11 +685,77 @@ void WorkspaceShellModel::setInputMonitoring (int input, bool on)
         ops().setTrackMonitor (track, on ? MonitorMode::on : MonitorMode::off);
 }
 
+void WorkspaceShellModel::setInputName (int input, const juce::String& name)
+{
+    const auto trimmed = name.trim();
+
+    if (trimmed.isEmpty())
+        return;
+
+    EditOps::Gesture g (ops(), "Rename Track");
+
+    if (const auto track = trackForInput (input, true))
+        ops().setTrackName (track, trimmed);
+}
+
+juce::StringArray WorkspaceShellModel::getHardwareInputNames() const
+{
+    auto names = engine().getInputChannelNames();
+
+    for (int i = 0; i < names.size(); ++i)
+        if (names[i].trim().isEmpty())
+            names.set (i, "Input " + juce::String (i + 1));
+
+    return names;
+}
+
+void WorkspaceShellModel::addInputTrack (int firstChannel, int numChannels)
+{
+    numChannels = juce::jlimit (1, 2, numChannels);
+    const auto name = numChannels == 1 ? "Input " + juce::String (firstChannel + 1)
+                                       : "Inputs " + juce::String (firstChannel + 1) + " + " + juce::String (firstChannel + 2);
+    EditOps::Gesture g (ops(), "Add Input");
+    ops().addTrack (name, numChannels, juce::jmax (0, firstChannel));
+}
+
+void WorkspaceShellModel::setInputSource (int input, int firstChannel, int numChannels)
+{
+    EditOps::Gesture g (ops(), "Change Input");
+
+    if (const auto track = trackForInput (input, true))
+        ops().setTrackInput (track, juce::jmax (0, firstChannel), juce::jlimit (1, 2, numChannels));
+}
+
+void WorkspaceShellModel::removeInput (int input)
+{
+    if (const auto track = trackForInput (input, false))
+        ops().removeTrack (track);
+}
+
 //==============================================================================
 int WorkspaceShellModel::currentTake() const
 {
     const auto status = engine().getRecordingStatus();
-    return status.active ? status.take : juce::jmax (1, session().getLastTakeNumber());
+
+    if (status.active)
+        return status.take;
+
+    const auto last = session().getLastTakeNumber();
+    return selectedTake > 0 && selectedTake <= last ? selectedTake : juce::jmax (1, last);
+}
+
+void WorkspaceShellModel::selectTakeLane (int lane)
+{
+    ensureLanes();
+
+    if (juce::isPositiveAndBelow (lane, (int) lanes.size()) && ! lanes[(size_t) lane].live)
+        selectedTake = lanes[(size_t) lane].take;
+}
+
+void WorkspaceShellModel::addMarkerAtPlayhead()
+{
+    const auto count = (int) session().getMarkers().size();
+    ops().addMarker (MarkerKind::marker, "Marker " + juce::String (count + 1), engine().getPosition());
 }
 
 TransportState WorkspaceShellModel::getTransportState() const
@@ -754,6 +919,12 @@ double WorkspaceShellModel::getPlayheadFraction() const
     return (double) engine().getPosition() / (double) getTimelineLengthSamples();
 }
 
+void WorkspaceShellModel::setPlayheadFraction (double fraction)
+{
+    if (! engine().isRecording())
+        engine().setPosition ((SampleTime) std::llround (juce::jlimit (0.0, 1.0, fraction) * (double) getTimelineLengthSamples()));
+}
+
 std::vector<Marker> WorkspaceShellModel::getMarkers() const
 {
     std::vector<Marker> result;
@@ -883,6 +1054,7 @@ TakeLaneInfo WorkspaceShellModel::getTakeLaneInfo (int lane) const
     info.title = "Take " + juce::String (slot.take);
     info.live = slot.live;
     info.takeIndex = slot.take;
+    info.selected = slot.take == currentTake();
 
     if (slot.live)
     {
@@ -1091,6 +1263,14 @@ void WorkspaceShellModel::setStripSolo (int strip, bool solo)
         ops().setTrackSolo (t->uid, solo);
 }
 
+void WorkspaceShellModel::setStripName (int strip, const juce::String& name)
+{
+    const auto trimmed = name.trim();
+
+    if (const auto t = trackForStrip (strip); t && trimmed.isNotEmpty())
+        ops().setTrackName (t->uid, trimmed);
+}
+
 LoudnessReading WorkspaceShellModel::getLoudness() const
 {
     const auto r = engine().getMasterLoudness();
@@ -1119,7 +1299,80 @@ LoudnessReading WorkspaceShellModel::getLoudness() const
     }
 
     l.shortTermHistory = loudnessHistory;
+
+    const auto mix = session().getState().getChildWithName (ids::UI_STATE).getChildWithName (mixType);
+    l.targetLufs = (float) mix.getProperty (targetLufsProperty, -18.0);
+    l.targetTruePeak = (float) mix.getProperty (targetTruePeakProperty, -1.0);
     return l;
+}
+
+void WorkspaceShellModel::setLoudnessTarget (float lufs, float truePeakDb)
+{
+    auto mix = session().getUiState().getOrCreateChildWithName (mixType, nullptr);
+    mix.setProperty (targetLufsProperty, lufs, nullptr);
+    mix.setProperty (targetTruePeakProperty, truePeakDb, nullptr);
+}
+
+juce::File WorkspaceShellModel::getDefaultExportFolder() const
+{
+    return workspace.sessionHasFile() ? session().getProjectFolder().getChildFile ("Exports")
+                                      : juce::File::getSpecialLocation (juce::File::userMusicDirectory);
+}
+
+bool WorkspaceShellModel::isExporting() const
+{
+    return exportJob != nullptr && ! exportJob->isFinished();
+}
+
+float WorkspaceShellModel::getExportProgress() const
+{
+    return exportJob != nullptr ? exportJob->getProgress() : 0.0f;
+}
+
+void WorkspaceShellModel::exportMix (const ExportOptions& options, std::function<void (juce::Result, juce::String)> done)
+{
+    if (isExporting())
+    {
+        if (done) done (juce::Result::fail ("An export is already running."), {});
+        return;
+    }
+
+    if (session().getContentEnd() <= 0)
+    {
+        if (done) done (juce::Result::fail ("There's nothing to export yet. Record or import something first."), {});
+        return;
+    }
+
+    if (auto r = options.file.getParentDirectory().createDirectory(); r.failed())
+    {
+        if (done) done (r, {});
+        return;
+    }
+
+    ExportSettings settings;
+    settings.file = options.file;
+    settings.format = options.format == ExportOptions::Format::aiff ? ExportSettings::Format::aiff
+                    : options.format == ExportOptions::Format::flac ? ExportSettings::Format::flac
+                                                                    : ExportSettings::Format::wav;
+    settings.bitDepth = options.bitDepth == 32 && settings.format != ExportSettings::Format::wav ? 24 : options.bitDepth;
+    settings.sampleRate = options.sampleRate;
+    settings.dither = settings.bitDepth < 32;
+
+    if (options.normalisePeaks)
+        settings.normalizeToTruePeakDb = getLoudness().targetTruePeak;
+
+    const auto file = options.file;
+    exportJob = workspace.exportMix (settings, [done, file] (juce::Result r, ExportReport report)
+    {
+        juce::String summary;
+
+        if (r.wasOk())
+            summary << file.getFileName() << dot << formatDb (report.loudness.integrated) << " LUFS" << dot
+                    << formatDb (report.loudness.truePeakDb) << " dBTP";
+
+        if (done)
+            done (r, summary);
+    });
 }
 
 } // namespace fermata::ui

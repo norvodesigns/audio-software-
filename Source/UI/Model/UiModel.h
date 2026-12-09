@@ -67,6 +67,9 @@ struct InputInfo
     juce::String port;   // "Scarlett input 1 · mic" (device channel name)
     bool armed = true;
     bool monitoring = false;
+    bool hasTrack = true;      // false: a hardware input not in the session yet
+    int firstChannel = 0;      // hardware channel, 0-based
+    int numChannels = 1;       // 1 mono, 2 stereo pair
 };
 
 enum class TakeVerdict { none, keeper, partial, discard };
@@ -78,6 +81,7 @@ struct TakeLaneInfo
     bool live = false;      // currently recording
     int takeIndex = 0;      // for lane colour
     double lengthFraction = 1.0;  // how much of the lane width the audio covers (live takes grow)
+    bool selected = false;  // the take the inspector shows
 };
 
 struct Marker
@@ -105,6 +109,18 @@ struct LoudnessReading
     float truePeakDbtp = -100.0f, rangeLu = 0.0f, correlation = 1.0f;
     float targetLufs = -18.0f, targetTruePeak = -1.0f;
     std::vector<float> shortTermHistory;   // oldest first, for the history graph
+};
+
+/** What to deliver from the Mix workspace. */
+struct ExportOptions
+{
+    enum class Format { wav, aiff, flac };
+
+    juce::File file;
+    Format format = Format::wav;
+    int bitDepth = 24;              // 16 and 24 are dithered from the mix; 32 is float (WAV only)
+    double sampleRate = 0.0;        // 0 = the session's rate
+    bool normalisePeaks = false;    // raise or lower so true peaks meet the target ceiling
 };
 
 struct HealthItem
@@ -137,12 +153,36 @@ public:
     virtual void beginGesture (const juce::String& /*name*/) {}
     virtual void endGesture() {}
 
+    // Project (File menu). Results carry a message the UI can show as it is.
+    virtual bool sessionHasFile() const { return false; }
+    virtual bool hasUnsavedChanges() const { return false; }
+    virtual juce::File getProjectsFolder() const { return {}; }
+    virtual double getPreferredSampleRate() const { return 96000.0; }   // for new sessions
+    virtual juce::Result newSession (const juce::String& /*name*/, double /*sampleRate*/) { return juce::Result::ok(); }
+    virtual juce::Result openSession (const juce::File&) { return juce::Result::ok(); }
+    virtual juce::Result saveSession() { return juce::Result::ok(); }
+    virtual juce::Result saveSessionAs (const juce::File&) { return juce::Result::ok(); }
+    virtual void importAudio (const juce::Array<juce::File>&, std::function<void (juce::Result)> /*done*/) {}
+
+    // Undo history
+    virtual bool canUndo() const { return false; }
+    virtual bool canRedo() const { return false; }
+    virtual juce::String getUndoDescription() const { return {}; }
+    virtual juce::String getRedoDescription() const { return {}; }
+    virtual void undo() {}
+    virtual void redo() {}
+
     // Inputs
     virtual int getNumInputs() const = 0;
     virtual InputInfo getInputInfo (int input) const = 0;
     virtual MeterReading getInputMeter (int input) const = 0;
     virtual void setInputArmed (int, bool) {}
     virtual void setInputMonitoring (int, bool) {}
+    virtual void setInputName (int, const juce::String&) {}   // renames the input's track
+    virtual juce::StringArray getHardwareInputNames() const { return {}; }
+    virtual void addInputTrack (int /*firstChannel*/, int /*numChannels*/) {}
+    virtual void setInputSource (int /*input*/, int /*firstChannel*/, int /*numChannels*/) {}
+    virtual void removeInput (int) {}
 
     // Transport
     virtual TransportState getTransportState() const = 0;
@@ -153,6 +193,9 @@ public:
     virtual TakeLaneInfo getTakeLaneInfo (int lane) const = 0;
     virtual const WaveformSource* getTakeWaveform (int lane) const = 0;
     virtual double getPlayheadFraction() const = 0;
+    virtual void setPlayheadFraction (double) {}   // click to seek on the takes timeline
+    virtual void selectTakeLane (int) {}            // shows that take in the inspector
+    virtual void addMarkerAtPlayhead() {}
     virtual double getTimelineLengthSeconds() const = 0;   // what the takes lanes span
     virtual std::vector<Marker> getMarkers() const = 0;
     virtual juce::String getTakeNote() const = 0;
@@ -175,7 +218,18 @@ public:
     virtual void setStripPan (int, float) {}
     virtual void setStripMute (int, bool) {}
     virtual void setStripSolo (int, bool) {}
+    virtual void setStripName (int, const juce::String&) {}
     virtual LoudnessReading getLoudness() const { return {}; }
+    virtual void setLoudnessTarget (float /*lufs*/, float /*truePeakDb*/) {}
+
+    // Export
+    virtual juce::File getDefaultExportFolder() const { return juce::File::getSpecialLocation (juce::File::userMusicDirectory); }
+    virtual bool isExporting() const { return false; }
+    virtual float getExportProgress() const { return 0.0f; }   // 0..1 while exporting
+    virtual void exportMix (const ExportOptions&, std::function<void (juce::Result, juce::String summary)> done)
+    {
+        if (done) done (juce::Result::fail ("Export isn't available here."), {});
+    }
 };
 
 } // namespace fermata::ui

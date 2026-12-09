@@ -29,7 +29,14 @@ MainShell::MainShell (ShellModel& m) : model (m)
     updateHeader();
     header.onWorkspaceChanged = [this] (int i) { setWorkspace (i); };
     header.onDeviceClicked = [this] { model.showAudioSettings(); };
+    header.onMenuRequested = [this] (juce::Rectangle<int> area) { commands->showMenu (area); };
     addAndMakeVisible (header);
+
+    commands = std::make_unique<ShellCommands> (*this, model);
+    addKeyListener (commands->getManager().getKeyMappings());
+   #if JUCE_MAC
+    juce::MenuBarModel::setMacMainMenu (commands.get());
+   #endif
 
     setWorkspace (HeaderBar::record);
     setSize (1440, 900);
@@ -38,6 +45,10 @@ MainShell::MainShell (ShellModel& m) : model (m)
 
 MainShell::~MainShell()
 {
+   #if JUCE_MAC
+    juce::MenuBarModel::setMacMainMenu (nullptr);
+   #endif
+    removeKeyListener (commands->getManager().getKeyMappings());
     setLookAndFeel (nullptr);
 
     if (&juce::LookAndFeel::getDefaultLookAndFeel() == &lookAndFeel.get())
@@ -54,6 +65,9 @@ void MainShell::setWorkspace (int index)
 
     for (int i = 0; i < (int) pages.size(); ++i)
         pages[(size_t) i]->setVisible (i == index);
+
+    if (commands != nullptr)
+        commands->getManager().commandStatusChanged();
 }
 
 void MainShell::updateHeader()
@@ -65,7 +79,10 @@ void MainShell::updateHeader()
 void MainShell::timerCallback()
 {
     if (isShowing())
+    {
         updateHeader();
+        commands->refreshCommandStatus();
+    }
 }
 
 void MainShell::refreshAll()
@@ -77,38 +94,6 @@ void MainShell::refreshAll()
 
     if (auto* mix = dynamic_cast<MixPage*> (pages[HeaderBar::mix].get()))
         mix->refresh();
-}
-
-bool MainShell::keyPressed (const juce::KeyPress& key)
-{
-    const auto mods = key.getModifiers();
-
-    if (mods.isCommandDown())
-    {
-        // The key code, not the text character: with Ctrl held, some platforms report no character.
-        const auto code = key.getKeyCode();
-
-        if (code >= '1' && code <= '5')
-        {
-            setWorkspace (code - '1');
-            return true;
-        }
-
-        return false;
-    }
-
-    if (key == juce::KeyPress::spaceKey)
-    {
-        const auto t = model.getTransportState();
-        model.perform (t.playing || t.recording ? TransportCommand::stop : TransportCommand::play);
-    }
-    else if (key == juce::KeyPress::homeKey)            model.perform (TransportCommand::goToStart);
-    else if (key.isKeyCode ('R') || key.isKeyCode ('r')) model.perform (TransportCommand::record);
-    else if (key.isKeyCode ('L') || key.isKeyCode ('l')) model.perform (TransportCommand::toggleLoop);
-    else return false;
-
-    refreshAll();
-    return true;
 }
 
 void MainShell::paint (juce::Graphics& g)

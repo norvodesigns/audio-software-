@@ -1,4 +1,5 @@
 #include "RecordPage.h"
+#include "InputMenus.h"
 
 namespace fermata::ui
 {
@@ -25,7 +26,12 @@ public:
         const auto n = model.getNumTakeLanes();
 
         while (lanes.size() > n)  lanes.removeLast();
-        while (lanes.size() < n)  addAndMakeVisible (lanes.add (new Lane()));
+        while (lanes.size() < n)
+        {
+            auto* lane = lanes.add (new Lane());
+            lane->setInterceptsMouseClicks (false, false);   // the panel handles seeking
+            addAndMakeVisible (lane);
+        }
 
         for (int i = 0; i < n; ++i)
         {
@@ -150,6 +156,16 @@ public:
         g.fillRect (juce::Rectangle<float> (x - 1.0f, (float) lanesArea.getY(), 2.0f, (float) lanesArea.getHeight()));
     }
 
+    // Click or drag on the ruler or a lane to move the playhead.
+    void mouseDown (const juce::MouseEvent& e) override { seek (e); }
+    void mouseDrag (const juce::MouseEvent& e) override { seek (e); }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        setMouseCursor (getTimelineArea().contains (e.getPosition()) ? juce::MouseCursor::IBeamCursor
+                                                                     : juce::MouseCursor::NormalCursor);
+    }
+
     void resized() override
     {
         auto r = getLocalBounds().reduced (1);
@@ -165,6 +181,36 @@ public:
     }
 
 private:
+    juce::Rectangle<int> getTimelineArea() const
+    {
+        auto r = getLocalBounds().reduced (1);
+        r.removeFromTop (44 + 1);
+        return r.withTrimmedLeft (laneHeaderWidth);
+    }
+
+    void seek (const juce::MouseEvent& e)
+    {
+        // A click on a lane's name shows that take in the inspector.
+        if (! e.mouseWasDraggedSinceMouseDown())
+            for (int i = 0; i < lanes.size(); ++i)
+                if (lanes[i]->getBounds().withWidth (laneHeaderWidth).contains (e.getMouseDownPosition()))
+                {
+                    model.selectTakeLane (i);
+                    refresh();
+                    if (auto* page = findParentComponentOfClass<RecordPage>())
+                        page->refresh();
+                    return;
+                }
+
+        const auto area = getTimelineArea();
+
+        if (! area.contains (e.getMouseDownPosition()))
+            return;
+
+        model.setPlayheadFraction ((double) (e.x - area.getX()) / (double) juce::jmax (1, area.getWidth()));
+        refresh();
+    }
+
     static void paintDiamond (juce::Graphics& g, juce::Point<float> c)
     {
         juce::Path d;
@@ -180,15 +226,22 @@ private:
         void paint (juce::Graphics& g) override
         {
             auto head = getLocalBounds().removeFromLeft (laneHeaderWidth);
-            g.setColour (info.live ? palette::recordDeep : palette::panel);
+            g.setColour (info.live ? palette::recordDeep : (info.selected ? palette::raised : palette::panel));
             g.fillRect (head);
+
+            if (info.selected && ! info.live)
+            {
+                g.setColour (palette::brass);
+                g.fillRect (head.withWidth (2));
+            }
+
             g.setColour (palette::hairline);
             g.fillRect (head.removeFromRight (1));
             g.setColour (palette::control);
             g.fillRect (getLocalBounds().removeFromBottom (1));
 
             auto text = head.reduced (14, 0).withSizeKeepingCentre (head.getWidth() - 28, 36);
-            g.setColour (info.live ? palette::recordText : palette::text);
+            g.setColour (info.live ? palette::recordText : (info.selected ? palette::brass : palette::text));
             g.setFont (Typography::ui (13.0f, Weight::medium));
             g.drawText (info.title, text.removeFromTop (18), juce::Justification::centredLeft, true);
             g.setColour (palette::textSubtle);
@@ -402,12 +455,49 @@ void RecordPage::rebuildInputs()
         card->setSource ([this, i] { return model.getInputMeter (i); });
         card->onArmChanged = [this, i] (bool on) { model.setInputArmed (i, on); };
         card->onMonitorChanged = [this, i] (bool on) { model.setInputMonitoring (i, on); };
+        card->onRenamed = [this, i] (const juce::String& name) { model.setInputName (i, name); refresh(); };
+        card->onMenuRequested = [this, i] { showInputMenu (i); };
         addAndMakeVisible (card);
     }
 
     audioSettings.setVisible (inputs.isEmpty());
     resized();
     repaint();
+}
+
+void RecordPage::showInputMenu (int input)
+{
+    const auto info = model.getInputInfo (input);
+    const auto names = model.getHardwareInputNames();
+    juce::Component::SafePointer<RecordPage> safe (this);
+
+    juce::PopupMenu m;
+    m.addItem ("Rename...", [safe, input]
+    {
+        if (safe != nullptr && juce::isPositiveAndBelow (input, safe->inputs.size()))
+            safe->inputs[input]->beginRename();
+    });
+
+    m.addSubMenu ("Record from", makeInputSourceMenu (names, info.firstChannel, info.numChannels, [safe, input] (int first, int n)
+    {
+        if (safe != nullptr) { safe->model.setInputSource (input, first, n); safe->refresh(); }
+    }));
+
+    m.addSubMenu ("Add another input", makeInputSourceMenu (names, -1, 0, [safe] (int first, int n)
+    {
+        if (safe != nullptr) { safe->model.addInputTrack (first, n); safe->refresh(); }
+    }));
+
+    if (info.hasTrack)
+    {
+        m.addSeparator();
+        m.addItem ("Remove from session", [safe, input]
+        {
+            if (safe != nullptr) { safe->model.removeInput (input); safe->refresh(); }
+        });
+    }
+
+    m.showMenuAsync (juce::PopupMenu::Options().withMinimumWidth (200));
 }
 
 void RecordPage::visibilityChanged()

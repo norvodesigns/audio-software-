@@ -3,14 +3,16 @@
 #include "../Components/HeaderBar.h"
 #include "../Theme/FermataLookAndFeel.h"
 #include "../Model/UiModel.h"
+#include "ShellCommands.h"
 
 namespace fermata::ui
 {
 
 /** The whole window: header with workspace switcher, and one page per workspace.
 
-    Keyboard: Space play/stop, R record, Home go to start, L loop,
-    Ctrl/Cmd+1..5 switch workspace.
+    Commands (menus and keys) live in ShellCommands: Space play/stop, R record, Home go to
+    start, L loop, Cmd+1..5 workspaces, Cmd+Z undo, Cmd+S save and so on. On macOS they form
+    the native menu bar; everywhere, clicking the session name in the header opens them.
 */
 class MainShell : public juce::Component,
                   private juce::Timer
@@ -25,7 +27,8 @@ public:
     /** Pulls fresh state from the model into every page (normally done by page timers). */
     void refreshAll();
 
-    bool keyPressed (const juce::KeyPress&) override;
+    ShellCommands& getCommands() noexcept { return *commands; }
+
     void paint (juce::Graphics&) override;
     void resized() override;
 
@@ -37,6 +40,7 @@ private:
     ShellModel& model;
     HeaderBar header;
     std::array<std::unique_ptr<juce::Component>, HeaderBar::numWorkspaces> pages;
+    std::unique_ptr<ShellCommands> commands;
     int workspace = HeaderBar::record;
     juce::TooltipWindow tooltips { this, 700 };
 
