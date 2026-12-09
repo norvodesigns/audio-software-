@@ -47,9 +47,24 @@ namespace
         /** Adds a take the way the recorder does: a source, a clip on a take lane and one on the comp lane. */
         void addTake (Uid track, double startSeconds, double lengthSeconds, int lane = 1)
         {
+            addTakeOn ({ track }, startSeconds, lengthSeconds, lane);
+        }
+
+        /** Records one take on several tracks at once (a multi-mic setup). Returns the take number. */
+        int addTakeOn (std::initializer_list<Uid> trackList, double startSeconds, double lengthSeconds, int lane = 1)
+        {
             const auto take = session().allocateTakeNumber();
+
+            for (auto track : trackList)
+                addTakeClips (track, take, startSeconds, lengthSeconds, lane);
+
+            return take;
+        }
+
+        void addTakeClips (Uid track, int take, double startSeconds, double lengthSeconds, int lane)
+        {
             SourceData src;
-            src.file = "Audio/take" + juce::String (take) + ".wav";
+            src.file = "Audio/take" + juce::String (take) + "-" + juce::String (track) + ".wav";
             src.numChannels = 1;
             src.length = seconds (lengthSeconds);
             src.sampleRate = rate();
@@ -550,4 +565,781 @@ TEST_CASE ("Export renders the session with the chosen format", "[ui][adapter]")
     CHECK (reader->sampleRate == Approx (44100.0));
     CHECK (reader->bitsPerSample == 16);
     CHECK (reader->lengthInSamples == Approx (44100).margin (64));
+}
+
+//==============================================================================
+// Comp workspace
+
+namespace
+{
+    bool near (SampleTime a, SampleTime b, SampleTime tolerance = 2) { return std::abs (a - b) <= tolerance; }
+}
+
+TEST_CASE ("The comp shows the topmost take at each moment, with an edit where takes meet", "[ui][adapter][comp]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    auto& comp = *m.getComp();
+    const auto violin = f.ops().addTrack ("Violin", 1, 0);
+
+    CHECK (comp.getNumCompTakes() == 0);
+    CHECK (comp.getCompSegments().empty());
+
+    f.addTake (violin, 0.0, 60.0);       // take 1
+    f.addTake (violin, 0.0, 60.0, 2);    // take 2, now on top of the comp
+
+    REQUIRE (comp.getNumCompTakes() == 2);
+    CHECK (comp.getCompTake (0).take == 1);   // oldest first
+    CHECK (comp.getCompTake (1).title == "Take 2");
+    CHECK (comp.getCompTake (1).end == f.seconds (60.0));
+    CHECK (comp.getCompTakeWaveform (0) != nullptr);
+
+    auto segments = comp.getCompSegments();
+    REQUIRE (segments.size() == 1);
+    CHECK (segments[0].take == 2);
+    CHECK (comp.getCompEdits().empty());
+
+    // Swipe bars from take 1 into the comp: two edits, centred on the swipe's ends.
+    const auto version = comp.getCompVersion();
+    comp.setDefaultCrossfade (20.0, ui::CompFadeShape::equalPower);
+    comp.useTake (1, f.seconds (20.0), f.seconds (30.0));
+    CHECK (comp.getCompVersion() != version);
+    CHECK (m.getUndoDescription() == "Comp Take 1");
+
+    segments = comp.getCompSegments();
+    REQUIRE (segments.size() == 3);
+    CHECK (segments[0].take == 2);
+    CHECK (segments[1].take == 1);
+    CHECK (segments[1].label == "Take 1");
+    CHECK (segments[2].take == 2);
+    CHECK (near (segments[1].start, f.seconds (20.0)));
+    CHECK (near (segments[1].end, f.seconds (30.0)));
+
+    const auto edits = comp.getCompEdits();
+    REQUIRE (edits.size() == 2);
+    CHECK (near (edits[0].position, f.seconds (20.0)));
+    CHECK (near (edits[0].fadeLength, f.seconds (0.020)));
+    CHECK (edits[0].fromTake == 2);
+    CHECK (edits[0].toTake == 1);
+    CHECK (edits[0].shape == ui::CompFadeShape::equalPower);
+    CHECK (edits[1].fromLabel == "Take 1");
+    CHECK (edits[1].toLabel == "Take 2");
+
+    // The comp's waveform reads the pieces you hear.
+    const auto* wave = comp.getCompWaveform();
+    REQUIRE (wave != nullptr);
+
+    m.undo();
+    CHECK (comp.getCompSegments().size() == 1);
+}
+
+TEST_CASE ("Crossfade length and shape change around the edit, on every track", "[ui][adapter][comp]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    auto& comp = *m.getComp();
+    const auto close = f.ops().addTrack ("Close", 1, 0);
+    const auto room = f.ops().addTrack ("Room", 2, 1);
+
+    f.addTakeOn ({ close, room }, 0.0, 60.0);
+    f.addTakeOn ({ close, room }, 0.0, 60.0, 2);
+    comp.setDefaultCrossfade (20.0, ui::CompFadeShape::equalPower);
+    comp.useTake (1, f.seconds (20.0), f.seconds (30.0));
+    REQUIRE (comp.getCompEdits().size() == 2);
+
+    comp.setEditFade (0, f.seconds (0.100), ui::CompFadeShape::sCurve);
+
+    auto edits = comp.getCompEdits();
+    REQUIRE (edits.size() == 2);
+    CHECK (near (edits[0].position, f.seconds (20.0)));
+    CHECK (near (edits[0].fadeLength, f.seconds (0.100)));
+    CHECK (edits[0].shape == ui::CompFadeShape::sCurve);
+    CHECK (near (edits[1].fadeLength, f.seconds (0.020)));   // the other edit is untouched
+    CHECK (m.getUndoDescription() == "Crossfade");
+
+    // The room mic got the same crossfade.
+    int roomFades = 0;
+    for (const auto& c : f.session().getClips (room, compLane))
+        if (c.take == 1 && near (c.fadeIn, f.seconds (0.100)) && c.fadeInCurve == FadeCurve::sCurve)
+            ++roomFades;
+    CHECK (roomFades == 1);
+
+    // Longer than the takes allow: limited, still centred.
+    comp.setEditFade (0, f.seconds (100.0), ui::CompFadeShape::linear);
+    edits = comp.getCompEdits();
+    REQUIRE (edits.size() == 2);
+    CHECK (near (edits[0].position, f.seconds (20.0)));
+    CHECK (edits[0].fadeLength < f.seconds (20.0));
+
+    // A slider drag is one undo step.
+    m.undo();
+    m.undo();
+    CHECK (near (comp.getCompEdits()[0].fadeLength, f.seconds (0.020)));
+}
+
+TEST_CASE ("Sliding an edit keeps both takes' audio in place", "[ui][adapter][comp]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    auto& comp = *m.getComp();
+    const auto violin = f.ops().addTrack ("Violin", 1, 0);
+
+    f.addTake (violin, 0.0, 60.0);
+    f.addTake (violin, 0.0, 60.0, 2);
+    comp.useTake (1, f.seconds (20.0), f.seconds (30.0));
+
+    auto audioOrigin = [&] (int take)
+    {
+        for (const auto& c : f.session().getClips (violin, compLane))
+            if (c.take == take && c.start > 0)
+                return c.start - c.offset;
+        return (SampleTime) -1;
+    };
+
+    const auto before = audioOrigin (1);
+    REQUIRE (comp.slideEdit (0, f.seconds (0.5)));
+    CHECK (near (comp.getCompEdits()[0].position, f.seconds (20.5)));
+    CHECK (audioOrigin (1) == before);
+    CHECK (m.getUndoDescription() == "Slide Edit");
+
+    // Can't pass the next edit.
+    comp.slideEdit (0, f.seconds (30.0));
+    const auto edits = comp.getCompEdits();
+    REQUIRE (edits.size() == 2);
+    CHECK (edits[0].position < edits[1].position - edits[1].fadeLength / 2);
+
+    m.undo();
+    m.undo();
+    CHECK (near (comp.getCompEdits()[0].position, f.seconds (20.0)));
+
+    // The end of a swiped stretch, where the swiped take fades out over the comp beneath it
+    comp.setEditFade (1, f.seconds (0.123), ui::CompFadeShape::sCurve);
+    const auto end = comp.getCompEdits()[1].position;
+    CHECK (near (end, f.seconds (30.0)));
+    REQUIRE (comp.slideEdit (1, f.seconds (0.001)));
+    CHECK (near (comp.getCompEdits()[1].position, end + f.seconds (0.001)));
+    CHECK (near (comp.getCompEdits()[1].fadeLength, f.seconds (0.123)));
+    REQUIRE (comp.slideEdit (1, -f.seconds (0.5)));
+    CHECK (near (comp.getCompEdits()[1].position, end + f.seconds (0.001) - f.seconds (0.5)));
+}
+
+TEST_CASE ("Auditioning a take plays its lane without an undo step", "[ui][adapter][comp]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    auto& comp = *m.getComp();
+    const auto violin = f.ops().addTrack ("Violin", 1, 0);
+
+    f.addTake (violin, 0.0, 60.0);
+    f.addTake (violin, 0.0, 60.0, 2);
+    const auto undoName = m.getUndoDescription();
+
+    comp.auditionTake (1);
+    CHECK (comp.getAuditionedTake() == 1);
+    CHECK (TrackData::fromTree (f.session().findTrack (violin)).auditionLane == 1);
+    CHECK (m.getUndoDescription() == undoName);
+
+    // Using a take returns to the comp, so the change is heard.
+    comp.useTake (1, f.seconds (10.0), f.seconds (12.0));
+    CHECK (comp.getAuditionedTake() == 0);
+    CHECK (TrackData::fromTree (f.session().findTrack (violin)).auditionLane == -1);
+
+    comp.auditionTake (2);
+    CHECK (TrackData::fromTree (f.session().findTrack (violin)).auditionLane == 2);
+    comp.auditionTake (0);
+    CHECK (TrackData::fromTree (f.session().findTrack (violin)).auditionLane == -1);
+}
+
+TEST_CASE ("Source to destination edits place a range of a take on the comp", "[ui][adapter][comp]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    auto& comp = *m.getComp();
+    const auto violin = f.ops().addTrack ("Violin", 1, 0);
+
+    f.addTake (violin, 0.0, 60.0);
+    f.addTake (violin, 0.0, 60.0, 2);
+
+    // Replace needs a destination range.
+    comp.setSourceDest ({ 1, f.seconds (10.0), f.seconds (12.0), f.seconds (40.0), -1 });
+    CHECK (comp.getSourceDest().sourceTake == 1);
+    CHECK (comp.getSourceDest().destIn == f.seconds (40.0));
+    CHECK_FALSE (comp.performSourceDestEdit (ui::CompEditMode::replace));
+
+    REQUIRE (comp.performSourceDestEdit (ui::CompEditMode::overwrite));
+    CHECK (m.getUndoDescription() == "Overwrite Edit");
+
+    bool found = false;
+    for (const auto& s : comp.getCompSegments())
+        if (s.take == 1 && near (s.start, f.seconds (40.0)) && near (s.end, f.seconds (42.0)))
+        {
+            found = true;
+            CHECK (near (s.sourceShift, f.seconds (30.0)));   // the audio came from 10 s into take 1
+        }
+    CHECK (found);
+}
+
+TEST_CASE ("The crossfade for new edits is kept with the session", "[ui][adapter][comp]")
+{
+    Fixture f;
+    auto& comp = *f.model->getComp();
+
+    CHECK (comp.getDefaultCrossfadeMs() == Approx (20.0));
+    CHECK (comp.getDefaultFadeShape() == ui::CompFadeShape::equalPower);
+
+    comp.setDefaultCrossfade (35.0, ui::CompFadeShape::linear);
+    CHECK (comp.getDefaultCrossfadeMs() == Approx (35.0));
+    CHECK (comp.getDefaultFadeShape() == ui::CompFadeShape::linear);
+    CHECK_FALSE (f.model->canUndo());
+}
+
+//==============================================================================
+// Pitch workspace
+
+#if FERMATA_HAS_PITCHCORE
+namespace
+{
+    /** Writes a phrase of bowed-string-like notes (rich harmonics, light vibrato), each with a
+        gap after it, at A = 441. Returns the file. `notes` holds { midi, cents off }. */
+    juce::File writePhrase (const juce::File& file, double rate, const std::vector<std::pair<int, double>>& notes,
+                            double noteSeconds, double gapSeconds)
+    {
+        const auto noteLength = (int) (noteSeconds * rate), gapLength = (int) (gapSeconds * rate);
+        juce::AudioBuffer<float> buffer (1, (int) notes.size() * (noteLength + gapLength));
+        buffer.clear();
+        constexpr double pi = juce::MathConstants<double>::pi;
+
+        for (size_t k = 0; k < notes.size(); ++k)
+        {
+            const auto f0 = 441.0 * std::exp2 ((notes[k].first - 69) / 12.0 + notes[k].second / 1200.0);
+            const auto depth = 8.0 / 1200.0 * std::log (2.0);
+            auto* out = buffer.getWritePointer (0, (int) k * (noteLength + gapLength));
+
+            for (int i = 0; i < noteLength; ++i)
+            {
+                const auto t = i / rate;
+                const auto theta = 2.0 * pi * f0 * (t - depth * std::cos (2.0 * pi * 5.5 * t) / (2.0 * pi * 5.5));
+                double v = 0.0;
+                for (int h = 1; h <= 8; ++h)
+                    v += std::sin (h * theta) / h;
+
+                const auto envelope = juce::jmin (1.0, t / 0.04, (noteLength - i) / (0.05 * rate));
+                out[i] = (float) (0.2 * v * envelope);
+            }
+        }
+
+        file.getParentDirectory().createDirectory();
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+        auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}
+                                                       .withSampleRate (rate).withNumChannels (1).withBitsPerSample (24));
+        REQUIRE (writer != nullptr);
+        REQUIRE (writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples()));
+        return file;
+    }
+
+    template <typename Pred>
+    bool pumpUntil (Pred done, int timeoutMs = 60000)
+    {
+        const auto deadline = juce::Time::getMillisecondCounter() + (juce::uint32) timeoutMs;
+        while (! done())
+        {
+            if (juce::Time::getMillisecondCounter() > deadline)
+                return false;
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+        }
+        return true;
+    }
+}
+
+TEST_CASE ("Pitch: the comp's notes against their targets, corrected one undo step at a time", "[ui][adapter][pitch]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    auto* pitch = m.getPitchModel();
+    REQUIRE (pitch != nullptr);
+    REQUIRE (f.workspace->newSession (f.folder, "Tuning", 48000.0).wasOk());
+    f.workspace->dispatchPendingMessages();
+
+    const juce::Range<juce::int64> all { 0, pitch->getPitchLength() };
+    CHECK (pitch->getPitchStatus (all) == ui::PitchStatus::nothingHere);
+    CHECK (pitch->getTuningNames()[0].startsWith ("Adaptive"));
+    CHECK (pitch->getKeyNames().size() == 25);
+    CHECK (pitch->getKeyNames()[5] == "E major");
+    CHECK (pitch->getPitchSettings().referenceHz == Approx (441.0));
+
+    // D4, A4, D5 in tune, F5 30 cents sharp, A5 and D5 in tune
+    const std::vector<std::pair<int, double>> phrase { { 62, 0.0 }, { 69, 0.0 }, { 74, 0.0 }, { 77, 30.0 }, { 81, 0.0 }, { 74, 0.0 } };
+    const auto file = writePhrase (f.session().getAudioFolder().getChildFile ("phrase.wav"), 48000.0, phrase, 0.6, 0.08);
+    const auto length = (SampleTime) (phrase.size() * (size_t) ((int) (0.6 * 48000) + (int) (0.08 * 48000)));
+
+    const auto track = f.ops().addTrack ("Violin", 1, 0);
+    SourceData src;
+    src.file = f.session().makeRelativePath (file);
+    src.numChannels = 1;
+    src.length = length;
+    src.sampleRate = 48000.0;
+    src.origin = "recorded";
+    src.take = f.session().allocateTakeNumber();
+    ClipData clip;
+    clip.source = f.ops().addSource (src);
+    clip.take = src.take;
+    clip.start = f.seconds (2.0);   // the comp plays it from 2 s
+    clip.length = length;
+    REQUIRE (f.ops().addClip (track, clip) != 0);
+
+    CHECK (pitch->getPitchTracks() == juce::StringArray { "Violin" });
+    CHECK (pitch->getPitchTrack() == 0);
+    CHECK (pitch->getPitchStatus (all) == ui::PitchStatus::notAnalysed);
+    CHECK (pitch->describePitchSources (all) == "Take 1");
+
+    // Fixed equal temperament keeps the expected targets simple.
+    const auto equal = pitch->getTuningNames().indexOf ("Equal temperament");
+    REQUIRE (equal > 0);
+    pitch->setPitchSettings ({ equal, 0, 441.0 });
+    CHECK (m.getUndoDescription() == "Change Tuning");
+
+    const auto version = pitch->getPitchVersion();
+    pitch->analysePitch (all);
+    CHECK (pitch->getPitchVersion() != version);
+    CHECK (pitch->getPitchStatus (all) == ui::PitchStatus::analysing);
+    // Until the engine publishes a finished analysis on the message thread, the status can read
+    // "not analysed" for a moment after "analysing"; wait for it to settle.
+    REQUIRE (pumpUntil ([&] { const auto s = pitch->getPitchStatus (all);
+                              return s == ui::PitchStatus::ready || s == ui::PitchStatus::failed; }));
+    REQUIRE (pitch->getPitchStatus (all) == ui::PitchStatus::ready);
+    CHECK (f.errors.isEmpty());
+
+    auto notes = pitch->getPitchNotes (all);
+    REQUIRE (notes.size() == phrase.size());
+
+    const char* names[] = { "D4", "A4", "D5", "F5", "A5", "D5" };
+    for (size_t i = 0; i < notes.size(); ++i)
+    {
+        INFO ("note " << i);
+        CHECK (notes[i].name == names[i]);
+        CHECK (notes[i].start >= f.seconds (2.0) + (SampleTime) (i * 0.68 * 48000.0) - f.seconds (0.05));
+        CHECK (notes[i].correctable);
+        CHECK_FALSE (notes[i].edited);
+        CHECK (notes[i].correctedCents == Approx (notes[i].playedCents));
+    }
+
+    const auto& sharp = notes[3];
+    CHECK (sharp.deviationCents == Approx (30.0).margin (5.0));
+    CHECK (sharp.intonation == ui::Intonation::clearlyOut);
+    CHECK (notes[1].intonation == ui::Intonation::inTune);
+    CHECK (std::abs (notes[1].deviationCents) < 5.0);
+
+    // Curves: pitched inside the notes, silent in the gaps; nothing corrected yet.
+    std::vector<float> played, corrected;
+    pitch->getPitchCurves (sharp.start, sharp.end, 50, played, corrected);
+    REQUIRE (played.size() == 50);
+    CHECK (played[25] == Approx (sharp.playedCents).margin (15.0));
+    CHECK (corrected[25] == Approx (played[25]));
+
+    // Fix the sharp F: one undo step, it now sounds on its target.
+    ui::NoteCorrection fix;
+    pitch->correctNotes ({ sharp.ref }, fix);
+    CHECK (m.getUndoDescription() == "Correct Note");
+    notes = pitch->getPitchNotes (all);
+    CHECK (notes[3].edited);
+    CHECK (notes[3].correctedCents == Approx (notes[3].targetCents).margin (1.0));
+    CHECK (notes[3].intonation == ui::Intonation::inTune);
+    CHECK_FALSE (notes[2].edited);
+    CHECK (pitch->isCorrectionOn (all));
+
+    pitch->getPitchCurves (notes[3].start, notes[3].end, 50, played, corrected);
+    CHECK (corrected[25] == Approx (played[25] - 30.0f).margin (6.0));
+
+    // Compare A/B
+    pitch->setCorrectionOn (all, false);
+    CHECK_FALSE (pitch->isCorrectionOn (all));
+    CHECK (pitch->getPitchNotes (all)[3].deviationCents == Approx (30.0).margin (5.0));
+    pitch->setCorrectionOn (all, true);
+    CHECK (pitch->isCorrectionOn (all));
+
+    m.undo();   // correction on
+    m.undo();   // correction off
+    m.undo();   // the fix
+    notes = pitch->getPitchNotes (all);
+    CHECK_FALSE (notes[3].edited);
+    CHECK (notes[3].deviationCents == Approx (30.0).margin (5.0));
+
+    // Drag a note: it goes exactly where it was put.
+    pitch->retargetNotes ({ { notes[1].ref, notes[1].targetCents + 12.0 } });
+    CHECK (m.getUndoDescription() == "Move Note");
+    notes = pitch->getPitchNotes (all);
+    CHECK (notes[1].edited);
+    CHECK (notes[1].deviationCents == Approx (12.0).margin (0.5));
+    CHECK (notes[1].intonation == ui::Intonation::noticeable);
+
+    // Double-click resets it.
+    pitch->resetNotes ({ notes[1].ref });
+    CHECK (m.getUndoDescription() == "Reset Notes");
+    CHECK_FALSE (pitch->getPitchNotes (all)[1].edited);
+
+    // A new reference moves every target, and changes corrections already made, in one step.
+    pitch->correctNotes ({ notes[3].ref }, fix);
+    pitch->setPitchSettings ({ equal, 0, 442.0 });
+    CHECK (m.getUndoDescription() == "Change Tuning");
+    CHECK (pitch->getPitchSettings().referenceHz == Approx (442.0));
+    m.undo();
+    CHECK (pitch->getPitchSettings().referenceHz == Approx (441.0));
+
+    // The sliders' values are kept with the session, outside the undo history.
+    const auto undoBefore = m.getUndoDescription();
+    pitch->setCorrectionDefaults ({ 0.7, 1.0, 0.5, 60.0 });
+    CHECK (pitch->getCorrectionDefaults().amount == Approx (0.7));
+    CHECK (pitch->getCorrectionDefaults().transitionMs == Approx (60.0));
+    CHECK (m.getUndoDescription() == undoBefore);
+}
+#endif
+
+// Practice workspace
+
+#if FERMATA_HAS_PITCHCORE && FERMATA_HAS_PRACTICECORE
+namespace
+{
+    /** Three bars of quarter notes in D minor at 88 a minute, bar 3 on a new page. */
+    juce::File writeScore (const juce::File& file, const std::vector<std::pair<char, int>>& pitches)
+    {
+        juce::String xml;
+        xml << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            << "<score-partwise version=\"4.0\"><work><work-title>Study</work-title></work>"
+            << "<part-list><score-part id=\"P1\"><part-name>Violin</part-name></score-part></part-list><part id=\"P1\">";
+
+        for (size_t k = 0; k < pitches.size(); ++k)
+        {
+            if (k % 4 == 0)
+            {
+                if (k > 0)
+                    xml << "</measure>";
+                xml << "<measure number=\"" << (int) (k / 4 + 1) << "\">";
+                if (k == 8)
+                    xml << "<print new-page=\"yes\"/>";
+                if (k == 0)
+                    xml << "<attributes><divisions>1</divisions><key><fifths>-1</fifths><mode>minor</mode></key>"
+                        << "<time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>"
+                        << "<direction placement=\"above\"><direction-type><metronome><beat-unit>quarter</beat-unit>"
+                        << "<per-minute>88</per-minute></metronome></direction-type><sound tempo=\"88.2\"/></direction>";
+            }
+
+            xml << "<note><pitch><step>" << juce::String::charToString ((juce::juce_wchar) pitches[k].first) << "</step><octave>"
+                << pitches[k].second << "</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note>";
+        }
+
+        xml << "</measure></part></score-partwise>\n";
+        REQUIRE (file.replaceWithText (xml));
+        return file;
+    }
+}
+
+TEST_CASE ("Practice: a take followed through the score, every note judged", "[ui][adapter][practice]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    auto* practice = m.getPracticeModel();
+    REQUIRE (practice != nullptr);
+    REQUIRE (f.workspace->newSession (f.folder, "Practice", 48000.0).wasOk());
+    f.workspace->dispatchPendingMessages();
+
+    CHECK (practice->getPracticeStatus() == ui::PracticeStatus::noScore);
+    CHECK (practice->getPracticeReferenceHz() == Approx (441.0));
+
+    // The score
+    const std::vector<std::pair<char, int>> written { { 'D', 4 }, { 'A', 4 }, { 'D', 5 }, { 'F', 5 }, { 'A', 5 }, { 'D', 5 },
+                                                      { 'A', 4 }, { 'D', 4 }, { 'D', 4 }, { 'A', 4 }, { 'D', 5 }, { 'A', 4 } };
+    const auto scoreFile = writeScore (f.folder.getChildFile ("Study.musicxml"), written);
+    REQUIRE (practice->importScore (scoreFile).wasOk());
+    CHECK (practice->getPracticeStatus() == ui::PracticeStatus::noTake);
+    CHECK (practice->getScoreTitle() == "Study");
+    CHECK (practice->getScoreFileName() == "Study.musicxml");
+    CHECK (practice->getScorePageCount() == 2);
+
+    const auto measures = practice->getScoreMeasures();
+    REQUIRE (measures.size() == 3);
+    CHECK (measures[0].keyFifths == -1);
+    CHECK (measures[2].page == 2);
+    CHECK (measures[0].confidence < 0.0f);
+
+    auto notes = practice->getScoreNotes();
+    REQUIRE (notes.size() == written.size());
+    CHECK (notes[3].step == 'F');
+    CHECK (notes[3].octave == 5);
+    CHECK (notes[3].timesPlayed == 0);
+
+    // Played: everything in tune except the F, 30 cents sharp
+    std::vector<std::pair<int, double>> phrase;
+    for (const auto& [step, octave] : written)
+    {
+        const auto semitone = juce::String ("C D EF G A B").indexOfChar ((juce::juce_wchar) step);
+        phrase.push_back ({ (octave + 1) * 12 + semitone, step == 'F' ? 30.0 : 0.0 });
+    }
+
+    const auto audio = writePhrase (f.session().getAudioFolder().getChildFile ("practice.wav"), 48000.0, phrase, 0.6, 0.08);
+    const auto length = (SampleTime) (phrase.size() * (size_t) ((int) (0.6 * 48000) + (int) (0.08 * 48000)));
+    const auto track = f.ops().addTrack ("Violin", 1, 0);
+    SourceData src;
+    src.file = f.session().makeRelativePath (audio);
+    src.numChannels = 1;
+    src.length = length;
+    src.sampleRate = 48000.0;
+    src.origin = "recorded";
+    src.take = f.session().allocateTakeNumber();
+    ClipData clip;
+    clip.source = f.ops().addSource (src);
+    clip.take = src.take;
+    clip.start = f.seconds (2.0);
+    clip.length = length;
+    clip.lane = 1;
+    REQUIRE (f.ops().addClip (track, clip) != 0);
+    clip.lane = compLane;
+    REQUIRE (f.ops().addClip (track, clip) != 0);
+
+    REQUIRE (practice->getNumPracticeTakes() == 1);
+    CHECK (practice->getPracticeTakeName (0).startsWith ("Take 1"));
+    CHECK (practice->getPracticeTake() == 0);
+    CHECK (practice->getPracticeStatus() == ui::PracticeStatus::notAnalysed);
+
+    practice->analysePracticeTake();
+    REQUIRE (pumpUntil ([&] { return practice->getPracticeStatus() != ui::PracticeStatus::analysing; }));
+    INFO (practice->getPracticeError());
+    REQUIRE (practice->getPracticeStatus() == ui::PracticeStatus::ready);
+
+    notes = practice->getScoreNotes();
+    REQUIRE (notes.size() == written.size());
+
+    for (size_t i = 0; i < notes.size(); ++i)
+    {
+        INFO ("note " << i);
+        CHECK (notes[i].timesPlayed == 1);
+        CHECK_FALSE (notes[i].wrongNote);
+        CHECK_FALSE (notes[i].audio.isEmpty());
+        CHECK (notes[i].audio.getStart() == Approx ((double) f.seconds (2.0 + (double) i * 0.68)).margin (0.15 * 48000.0));
+    }
+
+    CHECK (notes[3].judged);
+    CHECK (notes[3].deviationCents > 15.0);
+    CHECK ((notes[3].intonation == ui::Intonation::noticeable || notes[3].intonation == ui::Intonation::clearlyOut));
+    CHECK (notes[1].intonation == ui::Intonation::inTune);
+    CHECK (practice->getScoreMeasures()[0].confidence >= 0.0f);
+
+    const auto summary = practice->getPracticeSummary();
+    CHECK (summary.title == "Study");
+    CHECK (summary.notesInScore == (int) written.size());
+    CHECK (summary.notesPlayed == (int) written.size());
+    CHECK (summary.notesJudged >= 8);
+    CHECK (summary.shareWithin10 > 0.6);
+    CHECK (summary.shareWithin10 < 1.0);
+    CHECK (summary.recentShares.size() == 1);
+    CHECK (summary.previousShareWithin10 < 0.0);   // the first session of this piece
+
+    // Listening back: the take's audio for a bar
+    const auto bar = practice->getBarsAudio (0, 0);
+    CHECK (bar.getStart() == Approx ((double) f.seconds (2.0)).margin (0.15 * 48000.0));
+    CHECK (bar.getEnd() == Approx ((double) f.seconds (2.0 + 4 * 0.68)).margin (0.2 * 48000.0));
+    CHECK (practice->getBarsAudio (2, 2).getStart() > bar.getEnd());
+
+    // Judged from another A, the report no longer applies until the take is followed again
+    const auto undoBefore = m.getUndoDescription();
+    practice->setPracticeReferenceHz (440.0);
+    CHECK (practice->getPracticeStatus() == ui::PracticeStatus::notAnalysed);
+    CHECK (m.getUndoDescription() == undoBefore);
+    practice->setPracticeReferenceHz (441.0);
+    CHECK (practice->getPracticeStatus() == ui::PracticeStatus::ready);
+
+    // Playing back sets the loop; leaving the page takes it away again
+    practice->playPracticeTake (bar.getStart(), bar.getEnd());
+    CHECK (m.getTransportState().looping);
+    practice->endPracticePlayback();
+    CHECK_FALSE (m.getTransportState().looping);
+}
+#endif
+
+//==============================================================================
+// Edit workspace
+
+namespace
+{
+    /** A steady tone, so levels before and after an edit compare simply. */
+    juce::File writeTone (const juce::File& file, double rate, double seconds, float amplitude)
+    {
+        juce::AudioBuffer<float> buffer (1, (int) (seconds * rate));
+        for (int i = 0; i < buffer.getNumSamples(); ++i)
+            buffer.setSample (0, i, amplitude * (float) std::sin (2.0 * juce::MathConstants<double>::pi * 440.0 * i / rate));
+
+        file.getParentDirectory().createDirectory();
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+        auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}
+                                                       .withSampleRate (rate).withNumChannels (1).withBitsPerSample (24));
+        REQUIRE (writer != nullptr);
+        REQUIRE (writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples()));
+        return file;
+    }
+
+    /** RMS of the heard comp over 50 ms from `at`. */
+    float heardLevel (const ui::HeardAudio& audio, SampleTime at)
+    {
+        std::vector<float> samples (2400);
+        audio.read (samples.data(), at, (int) samples.size());
+        double sum = 0.0;
+        for (auto s : samples)
+            sum += (double) s * s;
+        return (float) std::sqrt (sum / (double) samples.size());
+    }
+}
+
+TEST_CASE ("Edit: split, gain, fades, silence and delete on every track, each one step in the history", "[ui][adapter][edit]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    auto* edit = m.getEditModel();
+    REQUIRE (edit != nullptr);
+    REQUIRE (f.workspace->newSession (f.folder, "Edits", 48000.0).wasOk());
+    f.workspace->dispatchPendingMessages();
+
+    CHECK (edit->getEditPieces().empty());
+    CHECK_FALSE (edit->splitAt (f.seconds (1.0)));
+
+    // One take on two mics, 10 s of a steady tone.
+    const auto file = writeTone (f.session().getAudioFolder().getChildFile ("tone.wav"), 48000.0, 10.0, 0.5f);
+    const auto close = f.ops().addTrack ("Close", 1, 0);
+    const auto room = f.ops().addTrack ("Room", 2, 1);
+    SourceData src;
+    src.file = f.session().makeRelativePath (file);
+    src.numChannels = 1;
+    src.length = f.seconds (10.0);
+    src.sampleRate = 48000.0;
+    src.origin = "recorded";
+    src.take = f.session().allocateTakeNumber();
+    const auto source = f.ops().addSource (src);
+
+    for (auto track : { close, room })
+    {
+        ClipData clip;
+        clip.source = source;
+        clip.take = src.take;
+        clip.length = f.seconds (10.0);
+        clip.lane = 1;
+        REQUIRE (f.ops().addClip (track, clip) != 0);
+        clip.lane = compLane;
+        REQUIRE (f.ops().addClip (track, clip) != 0);
+    }
+
+    auto pieces = edit->getEditPieces();
+    REQUIRE (pieces.size() == 1);
+    CHECK (pieces[0].start == 0);
+    CHECK (pieces[0].end == f.seconds (10.0));
+    CHECK_FALSE (pieces[0].joinedBefore);
+    CHECK (pieces[0].label == "Take 1");
+    REQUIRE (edit->getEditWaveform() != nullptr);
+
+    auto heard = edit->getHeardAudio();
+    REQUIRE (heard != nullptr);
+    const auto level = heardLevel (*heard, f.seconds (3.0));
+    CHECK (level > 0.2f);
+    CHECK (heardLevel (*heard, f.seconds (10.5)) < 1.0e-4f);   // past the end: silence
+
+    auto countClips = [&] (Uid track) { return f.session().getClips (track, compLane).size(); };
+
+    // Split: a join in the Edit page, but not an edit between takes on the Comp page
+    REQUIRE (edit->splitAt (f.seconds (5.0)));
+    CHECK (m.getUndoDescription() == "Split at 0:05.0");
+    CHECK (edit->getEditPieces().size() == 2);
+    CHECK (edit->getEditPieces()[0].joinedAfter);
+    CHECK (countClips (room) == 2);
+    CHECK (m.getComp()->getCompSegments().size() == 1);
+    CHECK (m.getComp()->getCompEdits().empty());
+    m.undo();
+    CHECK (edit->getEditPieces().size() == 1);
+
+    // Gain on a range: joins with short crossfades at its edges, on both tracks
+    REQUIRE (edit->changeGain (f.seconds (2.0), f.seconds (4.0), 6.0f));
+    pieces = edit->getEditPieces();
+    REQUIRE (pieces.size() == 3);
+    CHECK (near (pieces[0].end, f.seconds (2.0), 2));
+    CHECK (near (pieces[2].start, f.seconds (4.0), 2));
+    CHECK (pieces[1].gainDb == Approx (6.0f));
+    CHECK (pieces[0].gainDb == Approx (0.0f));
+    CHECK (m.getUndoDescription() == juce::String ("Gain +6.0 dB, 2.00 s at 0:02.0"));
+    REQUIRE (edit->getRangeGain (f.seconds (2.0), f.seconds (4.0)).has_value());
+    CHECK (*edit->getRangeGain (f.seconds (2.0), f.seconds (4.0)) == Approx (6.0f));
+    CHECK_FALSE (edit->getRangeGain (f.seconds (1.0), f.seconds (3.0)).has_value());   // mixed
+
+    int roomRaised = 0;
+    for (const auto& c : f.session().getClips (room, compLane))
+        roomRaised += std::abs (c.gainDb - 6.0f) < 0.01f ? 1 : 0;
+    CHECK (roomRaised == 1);
+
+    // Again on the same range: the same pieces, the gain adds up
+    const auto clipsBefore = countClips (close);
+    REQUIRE (edit->changeGain (f.seconds (2.0), f.seconds (4.0), -2.0f));
+    CHECK (countClips (close) == clipsBefore);
+    CHECK (*edit->getRangeGain (f.seconds (2.0), f.seconds (4.0)) == Approx (4.0f));
+
+    // What is heard follows
+    heard = edit->getHeardAudio();
+    CHECK (heardLevel (*heard, f.seconds (3.0)) / level == Approx (std::pow (10.0f, 4.0f / 20.0f)).epsilon (0.02));
+    CHECK (heardLevel (*heard, f.seconds (1.0)) / level == Approx (1.0f).epsilon (0.02));
+
+    // Fades into and out of silence
+    REQUIRE (edit->fadeIn (0, f.seconds (1.0), ui::EditFadeShape::smooth));
+    CHECK (m.getUndoDescription() == juce::String ("Fade in 1.00 s at 0:00.0"));
+    REQUIRE (edit->fadeOut (f.seconds (9.0), f.seconds (10.0), ui::EditFadeShape::natural));
+    pieces = edit->getEditPieces();
+    CHECK (pieces.front().fadeIn == f.seconds (1.0));
+    CHECK (pieces.back().fadeOut == f.seconds (1.0));
+    CHECK (pieces.back().fadeOutShape == ui::EditFadeShape::natural);
+    heard = edit->getHeardAudio();
+    CHECK (heardLevel (*heard, f.seconds (0.02)) < level * 0.05f);
+
+    // Silence: a gap with no clicks at its edges
+    REQUIRE (edit->silenceRange (f.seconds (6.0), f.seconds (7.0)));
+    pieces = edit->getEditPieces();
+    REQUIRE (pieces.size() == 4);
+    CHECK_FALSE (pieces[2].joinedAfter);
+    CHECK (pieces[2].end == f.seconds (6.0));
+    CHECK (pieces[2].fadeOut > 0);
+    CHECK (pieces[3].start == f.seconds (7.0));
+    CHECK (pieces[3].fadeIn > 0);
+    heard = edit->getHeardAudio();
+    CHECK (heardLevel (*heard, f.seconds (6.4)) < 1.0e-4f);
+
+    // Delete closes the gap
+    REQUIRE (edit->deleteRange (f.seconds (7.5), f.seconds (8.0)));
+    CHECK (m.getUndoDescription() == juce::String ("Delete 500 ms at 0:07.5"));
+    CHECK (near (edit->getEditPieces().back().end, f.seconds (9.5), 2));
+
+    // The fade handle keeps the fade's shape
+    const auto last = (int) edit->getEditPieces().size() - 1;
+    edit->setPieceFade (last, false, f.seconds (0.5));
+    CHECK (edit->getEditPieces().back().fadeOut == f.seconds (0.5));
+    CHECK (edit->getEditPieces().back().fadeOutShape == ui::EditFadeShape::natural);
+    CHECK (m.getUndoDescription() == juce::String ("Fade out 500 ms at 0:09.0"));
+
+    // History: newest first, with the place apart from the name
+    auto history = edit->getEditHistory (40);
+    REQUIRE (history.size() >= 7);
+    CHECK (history[0].what == "Fade out 500 ms");
+    CHECK (history[0].where == "0:09.0");
+    CHECK_FALSE (history[0].undone);
+    CHECK (history[1].what == "Delete 500 ms");
+
+    // Going back three steps, then forward again
+    edit->goToHistoryEntry (3);
+    history = edit->getEditHistory (40);
+    CHECK (history[0].undone);
+    CHECK (history[2].undone);
+    CHECK_FALSE (history[3].undone);
+    CHECK (edit->getEditPieces().size() == 3);   // before the silence
+    edit->goToHistoryEntry (0);
+    CHECK_FALSE (edit->getEditHistory (40)[0].undone);
+    CHECK (edit->getEditPieces().back().fadeOut == f.seconds (0.5));
+
+    // The fade shape is kept with the session but isn't an edit
+    const auto undoName = m.getUndoDescription();
+    edit->setEditFadeShape (ui::EditFadeShape::linear);
+    CHECK (edit->getEditFadeShape() == ui::EditFadeShape::linear);
+    CHECK (m.getUndoDescription() == undoName);
 }

@@ -53,10 +53,12 @@ private:
 
 HeaderBar::HeaderBar() : device (std::make_unique<DeviceChip>())
 {
-    workspaces.setItems ({ "Record", "Comp", "Edit", "Pitch", "Mix" });
+    workspaces.setItems ({ "Practice", "Record", "Comp", "Edit", "Pitch", "Mix" });
     workspaces.setItemDot (record, palette::record);
+    workspaces.setDividerAfter (practice);
 
-    const char* tips[] = { "Record takes (Ctrl+1)", "Choose the best of each take (Ctrl+2)", "Edit and repair (Ctrl+3)",
+    const char* tips[] = { "Practise with the score: intonation by page and bar (Ctrl+0)",
+                           "Record takes (Ctrl+1)", "Choose the best of each take (Ctrl+2)", "Edit and repair (Ctrl+3)",
                            "Pitch and intonation (Ctrl+4)", "Mix and deliver (Ctrl+5)" };
 
     for (int i = 0; i < numWorkspaces; ++i)

@@ -1,7 +1,10 @@
 #include "MainShell.h"
 #include "RecordPage.h"
 #include "MixPage.h"
-#include "PlaceholderPage.h"
+#include "CompPage.h"
+#include "PitchPage.h"
+#include "PracticePage.h"
+#include "EditPage.h"
 
 namespace fermata::ui
 {
@@ -14,13 +17,11 @@ MainShell::MainShell (ShellModel& m) : model (m)
     setWantsKeyboardFocus (true);
     setTitle ("Fermata");
 
+    pages[HeaderBar::practice] = std::make_unique<PracticePage> (model);
     pages[HeaderBar::record] = std::make_unique<RecordPage> (model);
-    pages[HeaderBar::comp]   = std::make_unique<PlaceholderPage> ("Comp takes",
-        "Swipe across takes to build the performance you will hear, with a crossfade you can audition at every edit and source-to-destination editing for the classical workflow.");
-    pages[HeaderBar::edit]   = std::make_unique<PlaceholderPage> ("Edit and repair",
-        "Waveform and spectrum together. Page turns, bow clicks and chair creaks are found for you and healed in place, and nothing you do is destructive.");
-    pages[HeaderBar::pitch]  = std::make_unique<PlaceholderPage> ("Pitch and intonation",
-        "Every note against its target in your chosen temperament and reference A, with natural vibrato left exactly as played unless you change it.");
+    pages[HeaderBar::comp]   = std::make_unique<CompPage> (model);
+    pages[HeaderBar::edit]   = std::make_unique<EditPage> (model);
+    pages[HeaderBar::pitch]  = std::make_unique<PitchPage> (model);
     pages[HeaderBar::mix]    = std::make_unique<MixPage> (model);
 
     for (auto& p : pages)
@@ -94,6 +95,38 @@ void MainShell::refreshAll()
 
     if (auto* mix = dynamic_cast<MixPage*> (pages[HeaderBar::mix].get()))
         mix->refresh();
+
+    if (auto* comp = getCompPage())
+        comp->refresh();
+
+    if (auto* pitch = getPitchPage())
+        pitch->refresh();
+
+    if (auto* practicePage = getPracticePage())
+        practicePage->refresh();
+
+    if (auto* editPage = getEditPage())
+        editPage->refresh();
+}
+
+CompPage* MainShell::getCompPage() const
+{
+    return dynamic_cast<CompPage*> (pages[HeaderBar::comp].get());
+}
+
+PitchPage* MainShell::getPitchPage() const
+{
+    return dynamic_cast<PitchPage*> (pages[HeaderBar::pitch].get());
+}
+
+PracticePage* MainShell::getPracticePage() const
+{
+    return dynamic_cast<PracticePage*> (pages[HeaderBar::practice].get());
+}
+
+EditPage* MainShell::getEditPage() const
+{
+    return dynamic_cast<EditPage*> (pages[HeaderBar::edit].get());
 }
 
 void MainShell::paint (juce::Graphics& g)

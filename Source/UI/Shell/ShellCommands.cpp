@@ -1,5 +1,9 @@
 #include "ShellCommands.h"
 #include "MainShell.h"
+#include "CompPage.h"
+#include "PitchPage.h"
+#include "PracticePage.h"
+#include "EditPage.h"
 #include "InputMenus.h"
 #include "../Model/AudioMath.h"
 
@@ -20,6 +24,15 @@ namespace
     }
 
     const juce::String audioFilePatterns ("*.wav;*.wave;*.aif;*.aiff;*.flac;*.mp3;*.ogg");
+
+    /** Cmd+0 is Practice, Cmd+1 to 5 the session workspaces, matching the header from left to right. */
+    int workspaceFor (juce::CommandID id)
+    {
+        if (id == CommandIDs::showPractice)
+            return HeaderBar::practice;
+
+        return HeaderBar::record + (int) (id - CommandIDs::showRecord);
+    }
 }
 
 ShellCommands::ShellCommands (MainShell& s, ShellModel& m) : shell (s), model (m)
@@ -41,7 +54,13 @@ void ShellCommands::getAllCommands (juce::Array<juce::CommandID>& ids)
                     CommandIDs::importAudio, CommandIDs::exportMix, CommandIDs::audioSettings,
                     CommandIDs::undo, CommandIDs::redo, CommandIDs::addMarker,
                     CommandIDs::playStop, CommandIDs::record, CommandIDs::goToStart, CommandIDs::toggleLoop,
-                    CommandIDs::showRecord, CommandIDs::showComp, CommandIDs::showEdit, CommandIDs::showPitch, CommandIDs::showMix });
+                    CommandIDs::showPractice, CommandIDs::showRecord, CommandIDs::showComp, CommandIDs::showEdit, CommandIDs::showPitch, CommandIDs::showMix,
+                    CommandIDs::selectAllNotes,
+                    CommandIDs::splitAtPlayhead, CommandIDs::deleteSelection, CommandIDs::silenceSelection,
+                    CommandIDs::fadeInSelection, CommandIDs::fadeOutSelection });
+
+    for (int id = CommandIDs::hearComp; id <= CommandIDs::hearTake9; ++id)
+        ids.add (id);
 }
 
 void ShellCommands::getCommandInfo (juce::CommandID id, juce::ApplicationCommandInfo& info)
@@ -134,21 +153,68 @@ void ShellCommands::getCommandInfo (juce::CommandID id, juce::ApplicationCommand
             info.setTicked (t.looping);
             break;
 
+        case CommandIDs::showPractice:
         case CommandIDs::showRecord:
         case CommandIDs::showComp:
         case CommandIDs::showEdit:
         case CommandIDs::showPitch:
         case CommandIDs::showMix:
         {
-            static const char* names[] = { "Record", "Comp", "Edit", "Pitch", "Mix" };
-            const auto index = (int) (id - CommandIDs::showRecord);
+            static const char* names[] = { "Practice", "Record", "Comp", "Edit", "Pitch", "Mix" };
+            const auto index = workspaceFor (id);
             info.setInfo (names[index], "Shows the " + juce::String (names[index]) + " workspace", "View", 0);
-            info.addDefaultKeypress ('1' + index, cmd);
+            info.addDefaultKeypress ('0' + index, cmd);
             info.setTicked (shell.getWorkspace() == index);
             break;
         }
 
+        case CommandIDs::selectAllNotes:
+            info.setInfo (shell.getWorkspace() == HeaderBar::pitch ? "Select All Notes" : "Select All",
+                          "Selects every note in view in the Pitch workspace, or the whole comp in the Edit workspace", "Edit", 0);
+            info.addDefaultKeypress ('a', cmd);
+            info.setActive (shell.getWorkspace() == HeaderBar::pitch || shell.getWorkspace() == HeaderBar::edit);
+            break;
+
+        case CommandIDs::splitAtPlayhead:
+            info.setInfo ("Split at Playhead", "Cuts every track's comp at the playhead", "Edit", 0);
+            info.addDefaultKeypress ('k', cmd);
+            info.setActive (shell.getWorkspace() == HeaderBar::edit && ! t.recording);
+            break;
+
+        case CommandIDs::deleteSelection:
+        case CommandIDs::silenceSelection:
+        case CommandIDs::fadeInSelection:
+        case CommandIDs::fadeOutSelection:
+        {
+            const auto* editPage = shell.getEditPage();
+            const auto active = shell.getWorkspace() == HeaderBar::edit && editPage != nullptr && editPage->hasSelection() && ! t.recording;
+
+            if (id == CommandIDs::deleteSelection)
+                info.setInfo ("Delete Selection", "Removes the selection and closes the gap with a crossfade", "Edit", 0);
+            else if (id == CommandIDs::silenceSelection)
+                info.setInfo ("Silence Selection", "Leaves silence in the selection, with short fades either side", "Edit", 0);
+            else if (id == CommandIDs::fadeInSelection)
+                info.setInfo ("Fade In", "The audio starts at the selection and fades in across it", "Edit", 0);
+            else
+                info.setInfo ("Fade Out", "The audio fades out across the selection and ends there", "Edit", 0);
+
+            info.setActive (active);
+            break;
+        }
+
         default:
+            if (id >= CommandIDs::hearComp && id <= CommandIDs::hearTake9)
+            {
+                const auto row = (int) (id - CommandIDs::hearComp);
+                info.setInfo (row == 0 ? juce::String ("Hear the Comp") : "Hear Take in Row " + juce::String (row),
+                              row == 0 ? juce::String ("Plays the comp again after listening to a take")
+                                       : "Plays the take in that row of the Comp workspace instead of the comp",
+                              "Comp", 0);
+                info.addDefaultKeypress ('0' + row, 0);
+
+                if (row == 0)
+                    info.addDefaultKeypress (juce::KeyPress::escapeKey, 0);
+            }
             break;
     }
 }
@@ -184,6 +250,24 @@ bool ShellCommands::perform (const InvocationInfo& info)
 
         case CommandIDs::playStop:
         {
+            // On the Comp page, Space listens across the selected edit.
+            if (shell.getWorkspace() == HeaderBar::comp)
+                if (auto* comp = shell.getCompPage(); comp != nullptr && comp->handlePlayStop())
+                    break;
+
+            // On the Edit page, Space plays the selection.
+            if (shell.getWorkspace() == HeaderBar::edit)
+                if (auto* editPage = shell.getEditPage(); editPage != nullptr && editPage->handlePlayStop())
+                    break;
+
+            // On the Practice page, Space plays the take shown against the score.
+            if (shell.getWorkspace() == HeaderBar::practice)
+                if (auto* practicePage = shell.getPracticePage())
+                {
+                    practicePage->togglePlayback();
+                    break;
+                }
+
             const auto t = model.getTransportState();
             transport (t.playing || t.recording ? TransportCommand::stop : TransportCommand::play);
             break;
@@ -193,15 +277,54 @@ bool ShellCommands::perform (const InvocationInfo& info)
         case CommandIDs::goToStart:  transport (TransportCommand::goToStart); break;
         case CommandIDs::toggleLoop: transport (TransportCommand::toggleLoop); break;
 
+        case CommandIDs::showPractice:
         case CommandIDs::showRecord:
         case CommandIDs::showComp:
         case CommandIDs::showEdit:
         case CommandIDs::showPitch:
         case CommandIDs::showMix:
-            shell.setWorkspace ((int) (info.commandID - CommandIDs::showRecord));
+            shell.setWorkspace (workspaceFor (info.commandID));
+            break;
+
+        case CommandIDs::selectAllNotes:
+            if (auto* pitch = shell.getPitchPage(); pitch != nullptr && shell.getWorkspace() == HeaderBar::pitch)
+                pitch->selectAllInView();
+            else if (auto* editPage = shell.getEditPage(); editPage != nullptr && shell.getWorkspace() == HeaderBar::edit)
+                editPage->selectAll();
+            break;
+
+        case CommandIDs::splitAtPlayhead:
+        case CommandIDs::deleteSelection:
+        case CommandIDs::silenceSelection:
+        case CommandIDs::fadeInSelection:
+        case CommandIDs::fadeOutSelection:
+            if (auto* editPage = shell.getEditPage(); editPage != nullptr && shell.getWorkspace() == HeaderBar::edit)
+            {
+                if (info.commandID == CommandIDs::splitAtPlayhead)        editPage->splitAtPlayhead();
+                else if (info.commandID == CommandIDs::deleteSelection)   editPage->deleteSelection();
+                else if (info.commandID == CommandIDs::silenceSelection)  editPage->silenceSelection();
+                else if (info.commandID == CommandIDs::fadeInSelection)   editPage->fadeInSelection();
+                else                                                      editPage->fadeOutSelection();
+            }
             break;
 
         default:
+            if (info.commandID >= CommandIDs::hearComp && info.commandID <= CommandIDs::hearTake9)
+            {
+                // Number keys only mean something on the Comp page; elsewhere they do nothing,
+                // except that Escape (and 0) clears the selection of notes on the Pitch page.
+                if (shell.getWorkspace() == HeaderBar::comp)
+                {
+                    if (auto* comp = shell.getCompPage())
+                        comp->auditionRow ((int) (info.commandID - CommandIDs::hearComp));
+                }
+                else if (shell.getWorkspace() == HeaderBar::pitch && info.commandID == CommandIDs::hearComp)
+                {
+                    if (auto* pitch = shell.getPitchPage())
+                        pitch->selectNotes ({});
+                }
+                break;
+            }
             return false;
     }
 
@@ -273,6 +396,14 @@ juce::PopupMenu ShellCommands::editMenu()
     m.addCommandItem (&manager, CommandIDs::redo);
     m.addSeparator();
     m.addCommandItem (&manager, CommandIDs::addMarker);
+    m.addCommandItem (&manager, CommandIDs::selectAllNotes);
+    m.addSeparator();
+    m.addCommandItem (&manager, CommandIDs::splitAtPlayhead);
+    m.addCommandItem (&manager, CommandIDs::fadeInSelection);
+    m.addCommandItem (&manager, CommandIDs::fadeOutSelection);
+    m.addCommandItem (&manager, CommandIDs::silenceSelection);
+    m.addCommandItem (&manager, CommandIDs::deleteSelection);
+    m.addSeparator();
 
     juce::WeakReference<ShellCommands> weak (this);
     m.addSubMenu ("Add Input", makeInputSourceMenu (model.getHardwareInputNames(), -1, 0, [weak] (int first, int n)
@@ -293,12 +424,17 @@ juce::PopupMenu ShellCommands::transportMenu()
     m.addCommandItem (&manager, CommandIDs::record);
     m.addCommandItem (&manager, CommandIDs::goToStart);
     m.addCommandItem (&manager, CommandIDs::toggleLoop);
+    m.addSeparator();
+    m.addCommandItem (&manager, CommandIDs::hearComp);
     return m;
 }
 
 juce::PopupMenu ShellCommands::viewMenu()
 {
     juce::PopupMenu m;
+    m.addCommandItem (&manager, CommandIDs::showPractice);
+    m.addSeparator();
+
     for (auto id : { CommandIDs::showRecord, CommandIDs::showComp, CommandIDs::showEdit, CommandIDs::showPitch, CommandIDs::showMix })
         m.addCommandItem (&manager, id);
     return m;

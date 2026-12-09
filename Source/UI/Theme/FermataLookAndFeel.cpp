@@ -143,6 +143,8 @@ void FermataLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& b,
     if (variant == ButtonVariant::primary)                 colour = palette::brassInk;
     else if (variant == ButtonVariant::danger)             colour = palette::recordText;
     else if (on)                                           colour = palette::brass;
+    else if (variant == ButtonVariant::quiet && b.isColourSpecified (juce::TextButton::textColourOffId))
+        colour = isHighlighted ? b.findColour (juce::TextButton::textColourOffId).brighter (0.25f) : b.findColour (juce::TextButton::textColourOffId);
     else if (variant == ButtonVariant::quiet
           || variant == ButtonVariant::chipGold)           colour = isHighlighted ? palette::text : palette::textMuted;
 

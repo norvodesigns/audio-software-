@@ -123,6 +123,11 @@ struct ExportOptions
     bool normalisePeaks = false;    // raise or lower so true peaks meet the target ceiling
 };
 
+class CompModel;
+class PitchModel;
+class PracticeModel;
+class EditModel;
+
 struct HealthItem
 {
     juce::String label, value;
@@ -194,6 +199,7 @@ public:
     virtual const WaveformSource* getTakeWaveform (int lane) const = 0;
     virtual double getPlayheadFraction() const = 0;
     virtual void setPlayheadFraction (double) {}   // click to seek on the takes timeline
+    virtual void setPlayheadPosition (juce::int64 /*samples*/) {}
     virtual void selectTakeLane (int) {}            // shows that take in the inspector
     virtual void addMarkerAtPlayhead() {}
     virtual double getTimelineLengthSeconds() const = 0;   // what the takes lanes span
@@ -208,6 +214,16 @@ public:
 
     // Session health
     virtual std::vector<HealthItem> getSessionHealth() const = 0;
+
+    // Comp workspace (Model/CompModel.h); nullptr where comping isn't available
+    virtual CompModel* getComp() { return nullptr; }
+
+    // Pitch workspace (Model/PitchModel.h); nullptr where it isn't available
+    virtual PitchModel* getPitchModel() { return nullptr; }
+    virtual PracticeModel* getPracticeModel() { return nullptr; }
+
+    // Edit workspace (Model/EditModel.h); nullptr where it isn't available
+    virtual EditModel* getEditModel() { return nullptr; }
 
     // Mixer
     virtual int getNumStrips() const { return 0; }

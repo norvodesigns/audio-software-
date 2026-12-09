@@ -70,6 +70,66 @@ namespace palette
     {
         return takeColours[(size_t) (juce::jmax (0, takeIndex) % 5)];
     }
+
+    // Intonation, shared by Pitch and Practice. Arrows point toward the target:
+    // sharp notes get an orange arrow down, flat notes a blue arrow up.
+    inline const juce::Colour sharp   { 0xfff2a65a };
+    inline const juce::Colour flat    { 0xff7aa7e8 };
+    inline const juce::Colour inTune  { 0xff8fc2ba };
+
+    // Pitch roll: piano keys and their lanes, ticks, and notes left as played (double stops)
+    inline const juce::Colour keyWhite      { 0xff14161a };
+    inline const juce::Colour keyBlack      { 0xff0f1013 };
+    inline const juce::Colour laneWhite     { 0xff131418 };
+    inline const juce::Colour laneBlack     { 0xff101114 };
+    inline const juce::Colour laneLine      { 0xff16181c };
+    inline const juce::Colour tick          { 0xff2a2d35 };
+    inline const juce::Colour divider       { 0xff1a1c21 };
+    inline const juce::Colour asPlayedFill  { 0x1a8a857c };
+    inline const juce::Colour asPlayedEdge  { 0xff3a3d45 };
+    inline const juce::Colour stripPeak     { 0x47cfc6b6 };   // the comp's waveform under the roll
+    inline const juce::Colour stripBody     { 0xffa79f91 };
+
+    // Practice: finding cards washed in their direction, the note card, page thumbnails
+    inline const juce::Colour sharpCard     { 0xff1a1712 };
+    inline const juce::Colour sharpCardEdge { 0xff4a3a24 };
+    inline const juce::Colour flatCard      { 0xff121822 };
+    inline const juce::Colour flatCardEdge  { 0xff25364d };
+    inline const juce::Colour popover       { 0xff1a1c21 };
+    inline const juce::Colour thumbPaper    { 0xffe9e3d7 };
+    inline const juce::Colour thumbLine     { 0xffcfc7b8 };
+    inline const juce::Colour notPlayed     { 0xff3a3d45 };
+    inline const juce::Colour wrongNote     { 0xffc9a46a };   // the wrong-note ring, on the dark legend
+
+    // Edit: the spectrogram, quiet to loud (warm, so partials read like the brass accent),
+    // its ground, and the kinds of noise repair finds
+    inline const juce::Colour spectrumGroundTop    { 0xff0c0d10 };
+    inline const juce::Colour spectrumGroundBottom { 0xff16161a };
+    inline const juce::Colour spectrum[] { juce::Colour (0x00b08252), juce::Colour (0x61966c46),
+                                           juce::Colour (0x9ab08252), juce::Colour (0xd1e2bc78),
+                                           juce::Colour (0xf2f4e2be) };
+    inline const juce::Colour selectionWash  { 0x24d4b47a };   // a selected range
+    inline const juce::Colour noiseClick     { 0xffe2b85c };   // bow clicks
+    inline const juce::Colour noiseMechanical { 0xffb9aedb };  // page turns, chair creaks
+    inline const juce::Colour noiseRoom      { 0xff9fb8c9 };   // breaths, coughs, rumble
+}
+
+/** The printed page in the Practice workspace: warm paper and ink, with the intonation colours
+    deepened so they read on paper. */
+namespace paper
+{
+    inline const juce::Colour sheet  { 0xfff3eee4 };
+    inline const juce::Colour staff  { 0xff5a554d };
+    inline const juce::Colour bar    { 0xff2a2723 };
+    inline const juce::Colour ledger { 0xff3a3631 };
+    inline const juce::Colour ink    { 0xff1e1c19 };
+    inline const juce::Colour grey   { 0xff9a948a };   // not judged, not played
+    inline const juce::Colour sharp  { 0xffc0581a };
+    inline const juce::Colour flat   { 0xff2b66a8 };
+    inline const juce::Colour wrong  { 0xff8c6a2e };   // a different note was played
+    inline const juce::Colour faint  { 0xff8a857c };   // running titles, page numbers, bar numbers
+    inline const juce::Colour mark   { 0xffa07832 };   // the open note and the note playing
+    inline const juce::Colour rim    { 0xff6b665e };   // edge of the in-tune swatch in the legend
 }
 
 //==============================================================================

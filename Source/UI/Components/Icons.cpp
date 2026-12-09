@@ -18,6 +18,7 @@ const Icon& loop()          { static const Icon i = make ("M17 2l4 4-4 4M3 11V9a
 const Icon& check()         { static const Icon i = make ("M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18zM8 12l3 3 5-6", Style::stroke); return i; }
 const Icon& selectTime()    { static const Icon i = make ("M12 4v16M8 4h8M8 20h8", Style::stroke); return i; }
 const Icon& spectralLasso() { static const Icon i = make ("M5 9c0-3 3-5 7-5s7 2 7 5-3 5-7 5c-2 0-3 1-3 2.5S10 20 8 20", Style::stroke); return i; }
+const Icon& boxSelect()     { static const Icon i = make ("M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M8 10h8M8 14h5", Style::stroke); return i; }
 const Icon& brush()         { static const Icon i = make ("M15 4l5 5-9 9H6v-5zM13 6l5 5", Style::stroke); return i; }
 const Icon& heal()          { static const Icon i = make ("M4 20L14 10M15 3v3M18 6h3M15 9l2 2M20 3l-2 2", Style::stroke); return i; }
 const Icon& split()         { static const Icon i = make ("M6 3v18M14 7l6-4v18l-6-4z", Style::stroke); return i; }

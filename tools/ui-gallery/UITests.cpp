@@ -1,4 +1,5 @@
 #include "Model/AudioMath.h"
+#include "Shell/ScoreEngraving.h"
 #include <juce_core/juce_core.h>
 
 namespace fermata::ui
@@ -107,5 +108,140 @@ public:
 };
 
 static AudioMathTests audioMathTests;
+
+//==============================================================================
+class ScoreEngravingTests : public juce::UnitTest
+{
+public:
+    ScoreEngravingTests() : juce::UnitTest ("Score engraving for the Practice view", "Fermata UI") {}
+
+    static std::vector<ScoreMeasureView> bars (int count, int fifths, int beats = 4, int page = 0)
+    {
+        std::vector<ScoreMeasureView> result;
+        for (int i = 0; i < count; ++i)
+        {
+            ScoreMeasureView m;
+            m.index = i;
+            m.number = juce::String (i + 1);
+            m.startQ = i * beats;
+            m.lengthQ = beats;
+            m.beats = beats;
+            m.keyFifths = fifths;
+            m.page = page > 0 ? i / page + 1 : 1;
+            m.system = page > 0 ? i / 2 + 1 : 1;
+            result.push_back (m);
+        }
+        return result;
+    }
+
+    static ScoreNoteView note (int measure, double onset, double duration, char step, int alter, int octave)
+    {
+        ScoreNoteView n;
+        n.measure = measure;
+        n.onsetQ = onset;
+        n.durationQ = duration;
+        n.step = step;
+        n.alter = alter;
+        n.octave = octave;
+        return n;
+    }
+
+    static int countHeads (const score::Layout& l)
+    {
+        int heads = 0;
+        for (const auto& s : l.systems)
+            heads += (int) s.heads.size();
+        return heads;
+    }
+
+    void runTest() override
+    {
+        using namespace score;
+
+        beginTest ("Staff positions on the treble staff");
+        expectEquals (staffStep ('E', 4), 0);
+        expectEquals (staffStep ('F', 5), 8);
+        expectEquals (staffStep ('C', 4), -2);
+        expectEquals (staffStep ('G', 3), -5);
+        expectEquals (staffStep ('A', 5), 10);
+
+        beginTest ("Accidentals: shown against the key, once per bar, not on tied notes");
+        {
+            // G major: F# needs nothing, F natural needs a natural once in the bar, then F# again needs a sharp
+            std::vector<ScoreNoteView> notes { note (0, 0, 1, 'F', 1, 5), note (0, 1, 1, 'F', 0, 5), note (0, 2, 1, 'F', 0, 5), note (0, 3, 1, 'F', 1, 5),
+                                               note (1, 4, 2, 'B', -1, 4), note (1, 6, 2, 'B', -1, 4) };
+            notes[5].tieContinuation = true;
+            for (size_t i = 0; i < notes.size(); ++i) notes[i].index = (int) i;
+
+            const auto l = layout (bars (2, 1), notes);
+            expectEquals (countHeads (l), 6);
+            expectEquals (l.findHead (0)->accidental, noAccidental);
+            expectEquals (l.findHead (1)->accidental, 0);
+            expectEquals (l.findHead (2)->accidental, noAccidental);
+            expectEquals (l.findHead (3)->accidental, 1);
+            expectEquals (l.findHead (4)->accidental, -1);
+            expectEquals (l.findHead (5)->accidental, noAccidental);
+            expect (l.findHead (4)->hollow);
+            expectEquals ((int) l.systems.front().ties.size(), 1);
+        }
+
+        beginTest ("Eighths are beamed by the beat; a lone eighth gets a flag");
+        {
+            std::vector<ScoreNoteView> notes;
+            for (int k = 0; k < 8; ++k) notes.push_back (note (0, k * 0.5, 0.5, 'G', 0, 4));
+            notes.push_back (note (1, 4.0, 0.5, 'A', 0, 4));
+            notes.push_back (note (1, 4.5, 1.5, 'B', 0, 4));
+            notes.push_back (note (1, 6.0, 2.0, 'C', 0, 5));
+            for (size_t i = 0; i < notes.size(); ++i) notes[i].index = (int) i;
+
+            const auto l = layout (bars (2, 0), notes);
+            const auto& sys = l.systems.front();
+            expectEquals ((int) sys.beams.size(), 4);
+            int flagged = 0, dotted = 0;
+            for (const auto& st : sys.stems) flagged += st.flags;
+            for (const auto& h : sys.heads) dotted += h.dots;
+            expectEquals (flagged, 1);
+            expectEquals (dotted, 1);
+            expect (sys.stems.front().up, "notes below the middle line have stems up");
+        }
+
+        beginTest ("Pages: the file's breaks when it has them, otherwise seven systems a page");
+        {
+            std::vector<ScoreNoteView> notes;
+            for (int m = 0; m < 60; ++m)
+                for (int k = 0; k < 4; ++k)
+                    notes.push_back (note (m, m * 4 + k, 1, 'D', 0, 5));
+            for (size_t i = 0; i < notes.size(); ++i) notes[i].index = (int) i;
+
+            const auto packed = layout (bars (60, 0), notes);
+            expectEquals (countHeads (packed), (int) notes.size());
+            expect (packed.pages.size() >= 2);
+            expect (! packed.pagesFromFile);
+            for (const auto& p : packed.pages)
+                expect (p.systems.size() <= 7);
+
+            float lastRight = 0.0f;
+            int lastPage = -1;
+            for (const auto& s : packed.systems)
+            {
+                expect (s.right <= pageWidth);
+                for (size_t j = 0; j < s.measureRight.size(); ++j)
+                    expect (s.measureRight[j] > s.measureLeft[j]);
+                if (s.page != lastPage) { lastPage = s.page; lastRight = 0.0f; }
+                lastRight = s.measureRight.back();
+            }
+            juce::ignoreUnused (lastRight);
+
+            const auto fromFile = layout (bars (60, 0, 4, 10), notes);   // ten bars a page, two a system
+            expect (fromFile.pagesFromFile);
+            expectEquals ((int) fromFile.pages.size(), 6);
+            expectEquals (fromFile.pages[2].number, 3);
+            expectEquals ((int) fromFile.pages[0].systems.size(), 5);
+            expectEquals (fromFile.pageOfNote (4 * 25), 2);
+        }
+    }
+};
+
+static ScoreEngravingTests scoreEngravingTests;
 
 } // namespace fermata::ui
