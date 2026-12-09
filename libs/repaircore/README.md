@@ -23,8 +23,9 @@ the input exactly.
 
 - **Detection.** Short-time spectra (2048-point at 44.1/48 kHz). The non-tonal part of each frame
   is measured between the harmonics of the notes found (a harmonic sieve; vibrato widens the gaps
-  left for upper partials), per band, against its running median and against the bow noise the
-  playing itself makes. Segments that rise above that are named from the spectrum they add and
+  left for upper partials), per band, against its running median (never below the quietest the
+  band gets in the take) and against the bow noise the playing itself makes, both relative to the
+  music's total level and to its clear partials in that band. Segments that rise above that are named from the spectrum they add and
   how long they stay loud (rumble, page turn, cough, breath, creak; a broadband burst that is
   over within a window is a click). Frames that hear a detected click don't count towards a
   longer noise. Clicks come from the prediction error of a short AR model; a fast train of
@@ -60,20 +61,37 @@ noises under the playing):
 
 | | found | named right | other detections |
 |---|---|---|---|
-| Garner Allemanda | 71 % | 92 % of found | 0 |
-| Garner Double | 61 % | 88 % | 0 |
+| Garner Allemanda | 70 % | 94 % of found | 0 |
+| Garner Double | 60 % | 90 % | 0 |
 | Telmanyi Adagio | 73 % | 90 % | 0 |
 
 "Other detections" leaves out what the recording already shows before any noise is planted, so
 false alarms are measured on the clean recordings themselves: on all of Garner's Partita No. 1
 (eight movements, 21 min) and Telmanyi's Sonata No. 1 (18 min), studio recordings with no
-audible noises, the analysis reports 2.4 "noises" a minute (it was 6.1). Most were the playing
-itself at note changes: a hard attack's scratch, or a window holding two notes. Frames near a
-change of the main note are now judged against the residual that note changes usually bring in
-that recording (its 90th percentile, against the 75th where notes hold), unless the rise lifts
-most bands 9 dB or more above their background at once, as a cough does. Detection of planted
-noises is unchanged (coughs 19 of 20 in all four test recordings, page turns 38 of 40, rumble 20
-of 20) and naming improved slightly.
+audible noises, the analysis reports 0.9 "noises" a minute (it was 6.1, then 2.4). Nearly all
+were the playing itself:
+
+- at note changes, a hard attack's scratch or a window holding two notes: frames near a change
+  of the main note are judged against the residual that note changes usually bring in that
+  recording (its 90th percentile, against the 75th where notes hold), unless the rise lifts most
+  bands 9 dB or more above their background at once, as a cough does;
+- in bright, fast passages high on the E string, more bow noise in the upper bands than the
+  music's total level suggests: each band is also judged against the clear partials in it (at
+  least the lower quartile of how the residual relates to them);
+- the crunch of a loud chord starting: a short burst across which the playing swells 12 dB or
+  more to loud notes, with notes on both sides, is not reported;
+- accents and string crossings taken for coughs: a cough must lift most bands at once for 50 ms
+  or more;
+- short rustles of highs taken for page turns (a page turn now lasts 0.35 s or more), short or
+  faint low rasps taken for creaks (0.25 s and 6 dB over the threshold or more; creaks made of
+  separate knocks come from click trains), and faint rumbles;
+- fade-ins and fade-outs to digital silence, where the faintest hiss stood out (the background
+  is never taken below the quietest 5 % of the take outside digital silence).
+
+Of what is left, about a third are tiny ticks the click detector finds in the playing (real, but
+barely over its threshold). Planted noises named right are unchanged (178 of 280 over the four
+test recordings: coughs 18 of 20, page turns 36 of 40, rumble 20 of 20); the few no longer
+found (5 of 197) were clicks, a creak and a breath that had been named "cough".
 
 Page turns, coughs and rumble are found every time or nearly, and named right 14 of 15 times or
 better (coughs and rumble used to come out as "other": under the music a cough barely lifts the

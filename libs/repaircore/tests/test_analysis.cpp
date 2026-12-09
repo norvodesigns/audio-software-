@@ -260,3 +260,85 @@ TEST_CASE("Accents in fast legato playing aren't noises, and a cough among them 
         CHECK(a.events.size() <= 4);
     }
 }
+
+namespace {
+/// Soft single notes, each followed by a loud three-note chord whose attack crunches (a burst of
+/// bow noise across the spectrum as the bow bites into three strings), over faint room noise.
+std::vector<float> softNotesAndChords(double sr, double seconds, unsigned seed) {
+    tools::Rng rng(seed);
+    const auto n = static_cast<size_t>(seconds * sr);
+    std::vector<float> out(n, 0.0f);
+    const double soft[] = {587.33, 659.26, 739.99, 783.99};
+    const double chord[][3] = {{196.0, 293.66, 493.88}, {220.0, 329.63, 554.37}, {293.66, 440.0, 739.99}};
+    auto note = [&](double t0, double dur, double f0, double gain, double crunch) {
+        double phase = 0, rasp = 0;
+        const auto s0 = static_cast<size_t>(t0 * sr), s1 = std::min(n, static_cast<size_t>((t0 + dur) * sr));
+        for (size_t i = s0; i < s1; ++i) {
+            const double lt = (i - s0) / sr;
+            const double env = std::min(1.0, lt / 0.02) * std::min(1.0, (dur - lt) / 0.05);
+            const double f = f0 * std::pow(2.0, 14.0 * std::sin(2 * kPi * 5.5 * lt) / 1200.0);
+            phase += f / sr;
+            double x = 0;
+            for (int h = 1; h <= 12 && h * f < 0.45 * sr; ++h) x += std::sin(2 * kPi * h * phase) / std::pow(h, 1.1);
+            x += 0.01 * rng.gauss();                                         // bow noise
+            rasp += 0.45 * (rng.gauss() - rasp);  // the attack's rasp: little above 6 kHz
+            if (lt < 0.15) x += crunch * std::exp(-lt / 0.04) * rasp;
+            out[i] += static_cast<float>(gain * env * x);
+        }
+    };
+    double t = 0.3;
+    for (int k = 0; t < seconds - 2.0; ++k) {
+        note(t, 0.9, soft[k % 4], 0.012, 0.0);
+        t += 0.9;
+        for (double f0 : chord[k % 3]) note(t, 1.1, f0, 0.07, 0.5);
+        t += 1.1;
+    }
+    tools::Rng nrng(seed + 1);
+    const auto room = tools::roomNoise(sr, n, nrng);
+    for (size_t i = 0; i < n; ++i) out[i] += static_cast<float>(0.0005 * room[i]);
+    return out;
+}
+}  // namespace
+
+TEST_CASE("The crunch of a loud chord isn't a cough, and a cough over a held chord is", "[analysis][detect]") {
+    // A loud chord after a soft note starts with a burst of bow noise across the spectrum, much
+    // like a cough; the playing swelling by 12 dB or more to loud notes across it tells it apart.
+    auto music = softNotesAndChords(sr, 24.0, 61);
+    {
+        const auto a = analyse(music.data(), static_cast<SampleIndex>(music.size()), sr);
+        for (const auto& e : a.events) UNSCOPED_INFO("found " << toString(e.kind) << " at " << e.range.start / sr << " s");
+        CHECK(a.events.size() <= 1);
+    }
+    tools::Rng rng(62);
+    const auto cough = tools::cough(sr, rng);
+    const double at = 9.6;  // in the middle of the fifth chord
+    const auto s = static_cast<size_t>(at * sr);
+    const double local = rmsDb(music, s - static_cast<size_t>(sr / 2), s + cough.size());
+    tools::addScaled(music, static_cast<SampleIndex>(s), cough, std::pow(10.0, (local - 8.0) / 20.0));
+    const auto a = analyse(music.data(), static_cast<SampleIndex>(music.size()), sr);
+    for (const auto& e : a.events) UNSCOPED_INFO("with a cough: found " << toString(e.kind) << " at " << e.range.start / sr << " s");
+    const SampleRange truth{static_cast<SampleIndex>(s), static_cast<SampleIndex>(s + cough.size())};
+    const DetectedEvent* hit = nullptr;
+    for (const auto& e : a.events)
+        if (e.range.overlaps(truth)) hit = &e;
+    REQUIRE(hit != nullptr);
+    CHECK(hit->kind == EventKind::cough);
+}
+
+TEST_CASE("A take that fades out to digital silence has no noises in the fade", "[analysis][detect]") {
+    // Where the background falls to digital silence, the faintest hiss would rise far above it:
+    // the background is never taken below the quietest the band gets anywhere in the take.
+    auto music = violinPhrase(sr, 40.0, 71);
+    tools::Rng rng(72);
+    const auto room = tools::roomNoise(sr, music.size(), rng);
+    for (size_t i = 0; i < music.size(); ++i) music[i] += static_cast<float>(0.0005 * room[i]);
+    const auto fadeFrom = static_cast<size_t>(36.3 * sr), silentFrom = static_cast<size_t>(37.5 * sr);
+    for (size_t i = fadeFrom; i < music.size(); ++i)
+        music[i] *= i >= silentFrom ? 0.0f : static_cast<float>(std::pow(1.0 - double(i - fadeFrom) / double(silentFrom - fadeFrom), 3.0));
+    // The tail of the room's hiss in the silence, as a fade-out with dither leaves it.
+    for (size_t i = silentFrom; i < silentFrom + static_cast<size_t>(0.3 * sr); ++i)
+        music[i] += static_cast<float>(3e-6 * room[i]);
+    const auto a = analyse(music.data(), static_cast<SampleIndex>(music.size()), sr);
+    for (const auto& e : a.events) UNSCOPED_INFO("found " << toString(e.kind) << " at " << e.range.start / sr << " s");
+    for (const auto& e : a.events) CHECK(e.range.end < static_cast<SampleIndex>(fadeFrom));
+}
