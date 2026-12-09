@@ -48,6 +48,12 @@ public:
             lane->repaint();
         }
 
+        if (const auto imported = n == 0 ? model.getImportedFileCount() : 0; imported != importedFiles)
+        {
+            importedFiles = imported;
+            repaint();
+        }
+
         markers = model.getMarkers();
         timelineSeconds = model.getTimelineLengthSeconds();
         const auto newPlayhead = model.getPlayheadFraction();
@@ -121,10 +127,12 @@ public:
             auto empty = r.withSizeKeepingCentre (juce::jmin (r.getWidth() - 40, 420), 64);
             g.setColour (palette::text);
             g.setFont (Typography::display (24.0f));
-            g.drawText ("No takes yet", empty.removeFromTop (30), juce::Justification::centred, false);
+            const auto imported = importedFiles > 0;
+            g.drawText (imported ? "No recorded takes yet" : "No takes yet", empty.removeFromTop (30), juce::Justification::centred, false);
             g.setColour (palette::textSubtle);
             g.setFont (Typography::ui (13.0f));
-            g.drawFittedText ("Arm an input, check your level sits in the gold zone, then press record (R).",
+            g.drawFittedText (imported ? "Your imported audio is in the session. To record a take, arm an input, check your level sits in the gold zone, then press record (R)."
+                                       : "Arm an input, check your level sits in the gold zone, then press record (R).",
                               empty, juce::Justification::centred, 2, 1.0f);
         }
 
@@ -273,6 +281,7 @@ private:
     juce::OwnedArray<Lane> lanes;
     std::vector<Marker> markers;
     double timelineSeconds = 0.0, playhead = -1.0;
+    int importedFiles = 0;   // shown in the empty state when there are no recorded takes
 };
 
 //==============================================================================

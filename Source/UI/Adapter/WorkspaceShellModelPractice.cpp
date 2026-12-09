@@ -114,7 +114,10 @@ juce::String WorkspaceShellModel::getPracticeTakeName (int index) const
         return {};
 
     const auto take = takes[(size_t) index].take;
-    return "Take " + juce::String (take) + dot + takeDurationText (take);
+    auto name = "Take " + juce::String (take) + dot + takeDurationText (take);
+    if (const auto file = importedTakeName (take); file.isNotEmpty())
+        name << dot << "from " << file;
+    return name;
 }
 
 int WorkspaceShellModel::getPracticeTake() const

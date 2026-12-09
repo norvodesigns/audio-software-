@@ -28,8 +28,9 @@ namespace fermata::ui
       - Inputs: one card per track. Hardware inputs that no track uses are offered too while
         there are fewer than two cards, so a new session on a 2-input Scarlett shows both inputs.
         Arming (or monitoring) such an input creates a mono track for it.
-      - Take lanes: one lane per record pass, newest first, drawn from the first track that
-        has that take, on a shared timeline. A take being recorded is drawn live.
+      - Take lanes: one lane per take (a record pass or an imported file), newest first, drawn
+        from the first track that has that take, on a shared timeline. A take being recorded is
+        drawn live. An imported take's detail line names its file.
       - Take notes and verdicts live in the session's UI state (saved, not undoable).
 
     How the Comp workspace maps onto it (WorkspaceShellModelComp.cpp):
@@ -62,6 +63,11 @@ namespace fermata::ui
       - A source's PitchEdit starts with amount 0, so nothing moves until notes are given a
         correction; each change is one undo step through PitchService::setEdit. Tuning, key and
         reference A are kept for the session in UI_STATE and copied into every edit.
+      - A double stop (Note::secondCents) is two notes, one per string. Both strings fixed
+        together are a note edit without targets, moved by CorrectionSettings::correctDoubleStops
+        (always on in edits written here) to the main target and the pure interval from it;
+        moving, fixing or resetting one string gives both explicit targets at amount 1, the
+        other kept where it sounds.
 
     How the Practice workspace maps onto it (WorkspaceShellModelPractice.cpp):
       - The score and the reports are PracticeService's. Practice takes are the session's takes,
@@ -86,6 +92,7 @@ public:
     // Header
     juce::String getSessionTitle() const override;
     juce::String getSessionSubtitle() const override;
+    int getImportedFileCount() const override;
     juce::String getDeviceName() const override;
     juce::String getDeviceDetail() const override;
     bool isDeviceHealthy() const override;
@@ -207,8 +214,7 @@ public:
     void analysePitch (juce::Range<juce::int64>) override;
     float getPitchAnalysisProgress() const override;
     std::vector<PitchNote> getPitchNotes (juce::Range<juce::int64>) const override;
-    void getPitchCurves (juce::int64 start, juce::int64 end, int numPoints,
-                         std::vector<float>& played, std::vector<float>& corrected) const override;
+    void getPitchCurves (juce::int64 start, juce::int64 end, int numPoints, PitchCurves&) const override;
     PitchSettings getPitchSettings() const override;
     void setPitchSettings (const PitchSettings&) override;
     juce::StringArray getTuningNames() const override;
@@ -340,6 +346,7 @@ private:
     int currentTake() const;
     juce::ValueTree takeNotesNode (int take, bool create) const;
     juce::String takeDurationText (int take) const;
+    juce::String importedTakeName (int take) const;
     void report (const juce::String& title, const juce::Result&);
 
     void ensureLanes() const;

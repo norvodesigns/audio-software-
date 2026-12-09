@@ -104,6 +104,27 @@ public:
     virtual bool getKeepRoomTone() const = 0;
     virtual void setRepairDefaults (float strength, bool keepRoomTone) = 0;
 
+    /** Background noise reduction (hiss, air conditioning, the room's hum) on every take of
+        every track, from the room tone the analysis found or a profile learnt from a pause. */
+    struct NoiseReduction
+    {
+        bool enabled = false;
+        float reduceDb = 12.0f;      // 0..40: how far the noise floor is lowered
+        float sensitivity = 0.5f;    // 0..1: higher treats more quiet detail as noise
+        bool learned = false;        // the profile was learnt from a selection (else the room tone)
+    };
+
+    virtual NoiseReduction getNoiseReduction() const = 0;
+    /** One undo step ("Noise Reduction 12 dB", "Noise Reduction Off"); calls made during a
+        gesture (dragging a slider) become one. `learned` is ignored. */
+    virtual void setNoiseReduction (const NoiseReduction&) = 0;
+    /** Learns the noise from a selection of the comp with only room noise in it (at least
+        50 ms) and switches the reduction on. One undo step. A failure's message can be shown
+        as it is. */
+    virtual juce::Result learnNoiseProfile (juce::int64 start, juce::int64 end) = 0;
+    /** Back to the room tone found in the comp. One undo step. */
+    virtual void forgetNoiseProfile() = 0;
+
     /** Plays the audio without any repairs while on. Not saved, not undoable. */
     virtual void setCompareOriginal (bool) = 0;
     virtual bool isComparingOriginal() const = 0;

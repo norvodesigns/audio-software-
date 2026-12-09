@@ -245,6 +245,54 @@ public:
         ++version;
     }
 
+    //==============================================================================
+    NoiseReduction getNoiseReduction() const override
+    {
+        const auto s = service().getNoise ({});
+        return { s.enabled, s.reduceDb, s.sensitivity, s.learned };
+    }
+
+    void setNoiseReduction (const NoiseReduction& n) override
+    {
+        RepairService::NoiseSettings s;
+        s.enabled = n.enabled;
+        s.reduceDb = juce::jlimit (0.0f, 40.0f, n.reduceDb);
+        s.sensitivity = juce::jlimit (0.0f, 1.0f, n.sensitivity);
+        service().setNoise ({}, s);
+
+        // Named for where it ends up, also when a slider drag makes it one step.
+        owner.nameStep (s.enabled ? "Noise Reduction " + juce::String (juce::roundToInt (s.reduceDb)) + " dB"
+                                  : juce::String ("Noise Reduction Off"));
+        ++version;
+    }
+
+    juce::Result learnNoiseProfile (juce::int64 start, juce::int64 end) override
+    {
+        if (! owner.workspace.sessionHasFile())
+            return juce::Result::fail ("Save the session first: the noise profile is kept with it.");
+
+        EditOps::Gesture step (owner.ops(), "Learn Noise Profile");
+        const auto result = service().learnNoiseProfile ({}, juce::jmin (start, end), juce::jmax (start, end));
+
+        // Learning is how the reduction is asked for, so it comes on with it, in the same step.
+        if (result.wasOk())
+            if (auto s = service().getNoise ({}); ! s.enabled)
+            {
+                s.enabled = true;
+                service().setNoise ({}, s);
+                owner.nameStep ("Learn Noise Profile");
+            }
+
+        ++version;
+        return result;
+    }
+
+    void forgetNoiseProfile() override
+    {
+        service().forgetNoiseProfile ({});
+        ++version;
+    }
+
     void setCompareOriginal (bool compare) override  { service().setCompareOriginal (compare); }
     bool isComparingOriginal() const override         { return service().isComparingOriginal(); }
 

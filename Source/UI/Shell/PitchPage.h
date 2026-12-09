@@ -21,6 +21,11 @@ namespace fermata::ui
     played. The inspector suggests the notes furthest out and applies a correction to the
     selection. Nothing changes until you ask, and natural vibrato is kept unless you change it.
 
+    A double stop is two pills joined by a stem, one per string, each judged, dragged, fixed and
+    reset on its own. The other string's target is the pure interval from the main note's target.
+    With one string selected the inspector names the interval ("Fifth with G4, 4 cents wide") and
+    can tune that string to the other ("Make the fifth pure").
+
     The notes are found the first time the page shows a take (once per take, in the background).
 */
 class PitchPage : public juce::Component,

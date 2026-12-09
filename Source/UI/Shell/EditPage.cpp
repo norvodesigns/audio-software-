@@ -1363,6 +1363,58 @@ public:
                 page.repair->healNoises (ids);
         };
         addChildComponent (healAll);
+
+        // Background noise reduction
+        noiseOn.setButtonText ("Reduce hiss and room noise");
+        noiseOn.setColour (juce::ToggleButton::tickColourId, palette::brass);
+        noiseOn.setColour (juce::ToggleButton::textColourId, palette::text);
+        noiseOn.setTooltip ("Lowers the steady noise under the whole recording (hiss, air conditioning, the room's hum) on every take");
+        noiseOn.onClick = [this] { applyNoise(); };
+        addChildComponent (noiseOn);
+
+        for (auto* sl : { &noiseAmount, &noiseSensitivity })
+        {
+            sl->setSliderStyle (juce::Slider::LinearHorizontal);
+            sl->setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+            sl->setColour (juce::Slider::thumbColourId, palette::brass);
+            sl->setColour (juce::Slider::trackColourId, palette::brass);
+            sl->setColour (juce::Slider::backgroundColourId, palette::control);
+            sl->onDragStart = [this] { page.model.beginGesture ("Noise Reduction"); };
+            sl->onDragEnd = [this] { page.model.endGesture(); };
+            sl->onValueChange = [this] { if (! updatingNoise) applyNoise(); };
+            addChildComponent (sl);
+        }
+
+        noiseAmount.setRange (0.0, 40.0, 1.0);
+        noiseAmount.setTitle ("Reduce noise by");
+        noiseSensitivity.setRange (0.0, 100.0, 1.0);
+        noiseSensitivity.setTitle ("Noise sensitivity");
+
+        for (auto* b : { &learnNoise, &forgetNoise })
+        {
+            setVariant (*b, ButtonVariant::secondary);
+            b->setWantsKeyboardFocus (false);
+            addChildComponent (b);
+        }
+
+        learnNoise.onClick = [this]
+        {
+            if (page.repair == nullptr || ! page.hasSelection())
+                return;
+
+            const auto result = page.repair->learnNoiseProfile (page.selStart, page.selEnd);
+            noiseError = result.failed() ? result.getErrorMessage() : juce::String();
+            page.refresh();
+        };
+
+        forgetNoise.setTooltip ("Goes back to the room tone Fermata found in the quiet moments of the comp");
+        forgetNoise.onClick = [this]
+        {
+            if (page.repair != nullptr)
+                page.repair->forgetNoiseProfile();
+            noiseError.clear();
+            page.refresh();
+        };
     }
 
     void update()
@@ -1392,6 +1444,28 @@ public:
                 strength.setValue (std::round (page.repair->getRepairStrength() * 100.0f), juce::dontSendNotification);
             roomTone.setToggleState (page.repair->getKeepRoomTone(), juce::dontSendNotification);
             healAll.setButtonText ("Heal all " + juce::String (toReview));
+
+            noise = page.repair->getNoiseReduction();
+            updatingNoise = true;
+            noiseOn.setToggleState (noise.enabled, juce::dontSendNotification);
+            if (! noiseAmount.isMouseButtonDown())
+                noiseAmount.setValue (std::round (noise.reduceDb), juce::dontSendNotification);
+            if (! noiseSensitivity.isMouseButtonDown())
+                noiseSensitivity.setValue (std::round (noise.sensitivity * 100.0f), juce::dontSendNotification);
+            updatingNoise = false;
+
+            // Learning needs a pause with only room noise in it: a selection of at least 50 ms.
+            const auto selectionLongEnough = page.hasSelection() && std::abs (page.selEnd - page.selStart) >= (juce::int64) (0.05 * rate);
+            learnNoise.setEnabled (selectionLongEnough);
+            learnNoise.setTooltip (selectionLongEnough ? "Background noise reduction removes the noise heard here: select a pause with only room noise in it"
+                                                       : "Select at least 50 ms of a pause with only room noise in it");
+
+            if (! page.hasSelection() || page.selStart != noiseErrorStart || page.boxSelection)
+                noiseError.clear();
+            noiseErrorStart = page.hasSelection() ? page.selStart : -1;
+
+            noiseSource = noise.learned ? juce::String ("Learnt from a pause you selected.")
+                                        : juce::String ("From the room tone found in the comp. To use a pause instead, select it and choose Learn noise.");
         }
 
         // Selection
@@ -1411,7 +1485,8 @@ public:
         const auto shapeKey = juce::String ((int) hasRepair) + juce::String ((int) hasSel) + juce::String (toReview)
                             + "/" + juce::String (page.selectedNoise)
                             + juce::String ((int) page.noises.size()) + juce::String ((int) page.history.size())
-                            + juce::String ((int) repairDetail.isNotEmpty());
+                            + juce::String ((int) repairDetail.isNotEmpty())
+                            + "/" + juce::String ((int) noise.enabled) + juce::String ((int) noise.learned);
 
         repairTitle = newRepairTitle;
         selTitle = newSelTitle;
@@ -1497,6 +1572,40 @@ public:
             g.drawText (juce::String (juce::roundToInt (strength.getValue())) + "%", label, juce::Justification::centredRight, false);
         }
 
+        if (! noiseArea.isEmpty())
+        {
+            drawCapsLabel (g, "BACKGROUND NOISE", noiseArea.withHeight (14));
+
+            if (noise.enabled && noiseCompact)
+            {
+                g.setFont (Typography::numeric (13.0f));
+                g.setColour (palette::text);
+                g.drawText (juce::String (juce::roundToInt (noise.reduceDb)) + " dB", noiseValueArea, juce::Justification::centredRight, false);
+            }
+            else if (noise.enabled)
+            {
+                const std::pair<juce::Rectangle<int>, juce::String> rows[] = {
+                    { amountLabelArea, "Reduce by" },
+                    { sensitivityLabelArea, "Sensitivity" } };
+                const juce::String values[] = { juce::String (juce::roundToInt (noiseAmount.getValue())) + " dB",
+                                                juce::String (juce::roundToInt (noiseSensitivity.getValue())) + "%" };
+
+                for (int i = 0; i < 2; ++i)
+                {
+                    g.setFont (Typography::ui (13.0f));
+                    g.setColour (palette::textMuted);
+                    g.drawText (rows[i].second, rows[i].first, juce::Justification::centredLeft, false);
+                    g.setFont (Typography::numeric (13.0f));
+                    g.setColour (palette::text);
+                    g.drawText (values[i], rows[i].first, juce::Justification::centredRight, false);
+                }
+
+                g.setFont (Typography::ui (12.0f));
+                g.setColour (palette::textSubtle);
+                g.drawFittedText (noiseSource, noiseSourceArea, juce::Justification::topLeft, 2, 1.0f);
+            }
+        }
+
         if (! selectionArea.isEmpty())
         {
             auto r = selectionArea;
@@ -1508,8 +1617,8 @@ public:
             g.setColour (palette::textMuted);
             g.setFont (Typography::numeric (12.0f));
             g.drawText (selDetail, r.removeFromTop (18), juce::Justification::centredLeft, true);
-            g.setColour (palette::textSubtle);
-            g.drawText (selLevels, r.removeFromTop (18), juce::Justification::centredLeft, true);
+            g.setColour (noiseError.isNotEmpty() ? palette::sharp : palette::textSubtle);
+            g.drawText (noiseError.isNotEmpty() ? noiseError : selLevels, r.removeFromTop (18), juce::Justification::centredLeft, true);
 
             // Gain row: label, value between the buttons
             g.setFont (Typography::ui (13.0f));
@@ -1592,18 +1701,33 @@ public:
         hintArea = {};
         historyArea = {};
 
-        // Repair: title, rows, strength, room tone
+        // Repair: title, rows, strength, room tone; then background noise
         strength.setVisible (hasRepair);
         roomTone.setVisible (hasRepair);
         healAll.setVisible (false);
+        noiseArea = {};
+        noiseOn.setVisible (hasRepair);
+
+        // Background noise: its sliders when there's room, else one line (the selection's
+        // actions and a few steps of history come first).
+        const auto selectionHeight = hasSel ? 14 + 4 + 34 + 18 + 18 + 12 + 34 + 8 + 34 + (hasRepair ? 8 + 34 : 0) + 12 + 32 + 10 + 30 + 22 : 0;
+        const auto repairFixed = 14 + 4 + 34 + (repairDetail.isNotEmpty() ? 18 : 0) + 8 + 26 + 10 + 20 + 4 + 22 + 6 + 26 + 18;
+        const auto compactNoise = 14 + 6 + 26 + 18;
+        const auto fullNoise = ! noise.enabled ? compactNoise
+                                               : 14 + 6 + 26 + 8 + (20 + 4 + 22 + 8) * 2 + 34 + (noise.learned ? 6 + 30 : 0) + 18;
+        noiseCompact = r.getHeight() - repairFixed - fullNoise - selectionHeight - (14 + 6 + 2 * 34) < 0;
+        const auto noiseHeight = ! hasRepair ? 0 : noiseCompact ? compactNoise : fullNoise;
+
+        for (auto* c : std::initializer_list<juce::Component*> { &noiseAmount, &noiseSensitivity })
+            c->setVisible (hasRepair && noise.enabled && ! noiseCompact);
+        forgetNoise.setVisible (hasRepair && noise.enabled && noise.learned && ! noiseCompact);
+        learnNoise.setVisible (hasRepair && hasSel);
 
         if (hasRepair)
         {
             // As many noises as leave room for the selection and a few steps of history; when
             // they don't all fit, the ones still to review (and the one open) come first.
-            const auto selectionHeight = hasSel ? 14 + 4 + 34 + 18 + 18 + 12 + 34 + 8 + 34 + 12 + 32 + 10 + 30 + 22 : 0;
-            const auto fixed = 14 + 4 + 34 + (repairDetail.isNotEmpty() ? 18 : 0) + 8 + 26 + 10 + 20 + 4 + 22 + 6 + 26 + 18;
-            const auto room = (r.getHeight() - fixed - selectionHeight - (14 + 6 + 3 * 34)) / 36;
+            const auto room = (r.getHeight() - repairFixed - noiseHeight - selectionHeight - (14 + 6 + 3 * 34)) / 36;
             const auto rows = juce::jlimit (0, juce::jmin (6, (int) page.noises.size()), room);
 
             shownNoises.clear();
@@ -1639,6 +1763,33 @@ public:
             r.removeFromTop (6);
             roomTone.setBounds (r.removeFromTop (26).expanded (4, 0).translated (-4, 0));
             r.removeFromTop (18);
+
+            noiseArea = r.removeFromTop (noiseHeight);
+            auto n = noiseArea;
+            n.removeFromTop (14 + 6);
+            auto toggleRow = n.removeFromTop (26);
+            noiseValueArea = noise.enabled && noiseCompact ? toggleRow.removeFromRight (60) : juce::Rectangle<int>();
+            noiseOn.setBounds (toggleRow.expanded (4, 0).translated (-4, 0));
+
+            if (noise.enabled && ! noiseCompact)
+            {
+                n.removeFromTop (8);
+                amountLabelArea = n.removeFromTop (20);
+                n.removeFromTop (4);
+                noiseAmount.setBounds (n.removeFromTop (22).expanded (6, 0));
+                n.removeFromTop (8);
+                sensitivityLabelArea = n.removeFromTop (20);
+                n.removeFromTop (4);
+                noiseSensitivity.setBounds (n.removeFromTop (22).expanded (6, 0));
+                n.removeFromTop (8);
+                noiseSourceArea = n.removeFromTop (34);
+
+                if (noise.learned)
+                {
+                    n.removeFromTop (6);
+                    forgetNoise.setBounds (n.removeFromTop (30));
+                }
+            }
         }
 
         // Selection: what it is, then what can be done to it
@@ -1648,7 +1799,7 @@ public:
 
         if (hasSel)
         {
-            selectionArea = r.removeFromTop (14 + 4 + 34 + 18 + 18 + 12 + 34 + 8 + 34 + 12 + 32 + 10 + 30);
+            selectionArea = r.removeFromTop (selectionHeight - 22);
             auto s = selectionArea;
             s.removeFromTop (14 + 4 + 34 + 18 + 18 + 12);
 
@@ -1660,6 +1811,13 @@ public:
             row = s.removeFromTop (34);
             silenceButton.setBounds (row.removeFromLeft (half));
             deleteButton.setBounds (row.removeFromRight (half));
+
+            if (hasRepair)
+            {
+                s.removeFromTop (8);
+                learnNoise.setBounds (s.removeFromTop (34));
+            }
+
             s.removeFromTop (12);
 
             row = s.removeFromTop (32);
@@ -1715,6 +1873,20 @@ public:
     }
 
 private:
+    void applyNoise()
+    {
+        if (page.repair == nullptr)
+            return;
+
+        auto n = page.repair->getNoiseReduction();
+        n.enabled = noiseOn.getToggleState();
+        n.reduceDb = (float) noiseAmount.getValue();
+        n.sensitivity = (float) noiseSensitivity.getValue() / 100.0f;
+        page.repair->setNoiseReduction (n);
+        noiseError.clear();
+        page.refresh();
+    }
+
     void applyRepairDefaults()
     {
         if (page.repair != nullptr)
@@ -1730,6 +1902,16 @@ private:
     juce::Slider strength;
     juce::ToggleButton roomTone;
     juce::TextButton healAll { "Heal all" };
+
+    juce::ToggleButton noiseOn;
+    juce::Slider noiseAmount, noiseSensitivity;
+    juce::TextButton learnNoise { "Learn noise from selection" }, forgetNoise { "Use room tone" };
+    RepairModel::NoiseReduction noise;
+    bool updatingNoise = false;
+    juce::String noiseSource, noiseError;
+    juce::int64 noiseErrorStart = -1;
+    juce::Rectangle<int> noiseArea, amountLabelArea, sensitivityLabelArea, noiseSourceArea, noiseValueArea;
+    bool noiseCompact = false;
 
     juce::String repairTitle, repairDetail, selTitle, selDetail, selLevels, gainValue, layoutKey;
     juce::Rectangle<int> repairArea, selectionArea, hintArea, historyArea;

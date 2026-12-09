@@ -567,6 +567,94 @@ TEST_CASE ("Export renders the session with the chosen format", "[ui][adapter]")
     CHECK (reader->lengthInSamples == Approx (44100).margin (64));
 }
 
+TEST_CASE ("Imported files arrive as takes named after their files", "[ui][adapter]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    REQUIRE (f.workspace->newSession (f.folder, "Imported", 48000.0).wasOk());
+    f.workspace->dispatchPendingMessages();
+    CHECK (m.getSessionSubtitle() == "No takes yet");
+
+    // Two files from elsewhere, imported through the File menu's path
+    juce::Array<juce::File> files;
+    for (auto name : { "Allemande.wav", "Courante.wav" })
+    {
+        const auto file = f.folder.getChildFile ("elsewhere").getChildFile (name);
+        REQUIRE (file.getParentDirectory().createDirectory().wasOk());
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+        auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}
+                                                       .withSampleRate (48000.0).withNumChannels (1).withBitsPerSample (24));
+        REQUIRE (writer != nullptr);
+        juce::AudioBuffer<float> buffer (1, 24000);
+        for (int i = 0; i < buffer.getNumSamples(); ++i)
+            buffer.setSample (0, i, 0.3f * std::sin ((float) i * 0.03f));
+        REQUIRE (writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples()));
+        files.add (file);
+    }
+
+    bool finished = false;
+    juce::Result result = juce::Result::ok();
+    m.importAudio (files, [&] (juce::Result r) { result = r; finished = true; });
+
+    for (int i = 0; i < 2000 && ! finished; ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+
+    REQUIRE (finished);
+    REQUIRE (result.wasOk());
+    CHECK (m.getUndoDescription() == "Import Takes 1-2");
+
+    // They count as takes, and each take names the file it came from.
+    CHECK (m.getImportedFileCount() == 0);
+    CHECK (m.getSessionSubtitle().startsWith ("2 takes"));
+    REQUIRE (m.getNumTakeLanes() == 2);
+    CHECK (m.getTakeLaneInfo (0).title == "Take 2");
+    CHECK (m.getTakeLaneInfo (0).detail.endsWith ("from Courante"));
+    CHECK (m.getTakeLaneInfo (1).title == "Take 1");
+    CHECK (m.getTakeLaneInfo (1).detail.endsWith ("from Allemande"));
+
+    auto* comp = m.getComp();
+    REQUIRE (comp != nullptr);
+    REQUIRE (comp->getNumCompTakes() == 2);
+    for (int i = 0; i < 2; ++i)
+        CHECK (comp->getCompTake (i).detail.contains ("from "));
+
+    if (auto* practice = m.getPracticeModel())
+        for (int i = 0; i < practice->getNumPracticeTakes(); ++i)
+            CHECK (practice->getPracticeTakeName (i).contains ("from "));
+
+    // A recorded take has no file name.
+    f.addTake (f.session().getTracks().front().uid, 2.0, 1.0, 3);
+    CHECK (m.getSessionSubtitle().startsWith ("3 takes"));
+    CHECK (m.getTakeLaneInfo (0).title == "Take 3");
+    CHECK_FALSE (m.getTakeLaneInfo (0).detail.contains ("from "));
+
+    // Audio imported before imports became takes (no take number) is counted on its own.
+    SourceData legacy;
+    legacy.file = f.session().makeRelativePath (files[0]);
+    legacy.numChannels = 1;
+    legacy.length = 24000;
+    legacy.sampleRate = 48000.0;
+    legacy.origin = "imported";
+    legacy.name = "Sarabande";
+    const auto track = f.ops().addTrack ("Sarabande", 1, 0);
+    ClipData clip;
+    clip.source = f.ops().addSource (legacy);
+    clip.start = f.seconds (5.0);
+    clip.length = legacy.length;
+    REQUIRE (f.ops().addClip (track, clip) != 0);
+
+    CHECK (m.getImportedFileCount() == 1);
+    CHECK (m.getSessionSubtitle().startsWith (juce::String ("3 takes") + juce::String (juce::CharPointer_UTF8 (" \xc2\xb7 ")) + "1 imported file"));
+
+    // Deleting its clip stops counting it.
+    juce::Array<Uid> clips;
+    for (const auto& c : f.session().getClips (track))
+        clips.add (c.uid);
+    f.ops().deleteClips (clips);
+    CHECK (m.getImportedFileCount() == 0);
+}
+
 //==============================================================================
 // Comp workspace
 
@@ -852,6 +940,251 @@ namespace
     }
 }
 
+namespace
+{
+    /** One bowed-string-like line (rich harmonics, light vibrato) added into a buffer. */
+    void addLine (juce::AudioBuffer<float>& buffer, int startSample, int length, double rate, double hz,
+                  double vibratoHz, double vibratoPhase, double gain)
+    {
+        constexpr double pi = juce::MathConstants<double>::pi;
+        const auto depth = 8.0 / 1200.0 * std::log (2.0);
+        auto* out = buffer.getWritePointer (0, startSample);
+
+        for (int i = 0; i < length; ++i)
+        {
+            const auto t = i / rate;
+            const auto theta = 2.0 * pi * hz * (t - depth * std::cos (2.0 * pi * vibratoHz * t + vibratoPhase) / (2.0 * pi * vibratoHz));
+            double v = 0.0;
+            for (int h = 1; h <= 8; ++h)
+                v += std::sin (h * theta) / h;
+
+            const auto envelope = juce::jmin (1.0, t / 0.04, (length - i) / (0.05 * rate));
+            out[i] += (float) (gain * v * envelope);
+        }
+    }
+
+    /** A4, then the double stop F4 + D5 (a major sixth, 16 cents wider than pure), then A4, all
+        in tune at A = 441. */
+    juce::File writeDoubleStop (const juce::File& file, double rate)
+    {
+        const auto noteLength = (int) (0.6 * rate), stopLength = (int) (1.0 * rate), gap = (int) (0.08 * rate);
+        juce::AudioBuffer<float> buffer (1, 2 * noteLength + stopLength + 3 * gap);
+        buffer.clear();
+
+        auto hz = [] (int midi) { return 441.0 * std::exp2 ((midi - 69) / 12.0); };
+        addLine (buffer, 0, noteLength, rate, hz (69), 5.5, 0.0, 0.2);
+        addLine (buffer, noteLength + gap, stopLength, rate, hz (74), 5.5, 0.0, 0.13);
+        addLine (buffer, noteLength + gap, stopLength, rate, hz (65), 6.1, 1.3, 0.1);
+        addLine (buffer, noteLength + stopLength + 2 * gap, noteLength, rate, hz (69), 5.5, 0.0, 0.2);
+
+        file.getParentDirectory().createDirectory();
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+        auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}
+                                                       .withSampleRate (rate).withNumChannels (1).withBitsPerSample (24));
+        REQUIRE (writer != nullptr);
+        REQUIRE (writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples()));
+        return file;
+    }
+}
+
+TEST_CASE ("Pitch: each string of a double stop is judged, moved and reset on its own", "[ui][adapter][pitch]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    auto* pitch = m.getPitchModel();
+    REQUIRE (pitch != nullptr);
+    REQUIRE (f.workspace->newSession (f.folder, "Double stops", 48000.0).wasOk());
+    f.workspace->dispatchPendingMessages();
+
+    const auto file = writeDoubleStop (f.session().getAudioFolder().getChildFile ("stop.wav"), 48000.0);
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    const auto length = (SampleTime) std::unique_ptr<juce::AudioFormatReader> (formats.createReaderFor (file))->lengthInSamples;
+
+    const auto track = f.ops().addTrack ("Violin", 1, 0);
+    SourceData src;
+    src.file = f.session().makeRelativePath (file);
+    src.numChannels = 1;
+    src.length = length;
+    src.sampleRate = 48000.0;
+    src.origin = "recorded";
+    src.take = f.session().allocateTakeNumber();
+    ClipData clip;
+    clip.source = f.ops().addSource (src);
+    clip.take = src.take;
+    clip.start = f.seconds (1.0);
+    clip.length = length;
+    REQUIRE (f.ops().addClip (track, clip) != 0);
+
+    const juce::Range<juce::int64> all { 0, pitch->getPitchLength() };
+    const auto equal = pitch->getTuningNames().indexOf ("Equal temperament");
+    REQUIRE (equal > 0);
+    pitch->setPitchSettings ({ equal, 0, 441.0 });
+
+    pitch->analysePitch (all);
+    REQUIRE (pumpUntil ([&] { const auto s = pitch->getPitchStatus (all);
+                              return s == ui::PitchStatus::ready || s == ui::PitchStatus::failed; }));
+    REQUIRE (pitch->getPitchStatus (all) == ui::PitchStatus::ready);
+
+    // Four notes: A4, the two strings of the double stop (each a note), A4.
+    auto notes = pitch->getPitchNotes (all);
+    REQUIRE (notes.size() == 4);
+    CHECK_FALSE (notes[0].doubleStop);
+    CHECK_FALSE (notes[3].doubleStop);
+    REQUIRE (notes[1].doubleStop);
+    REQUIRE (notes[2].doubleStop);
+    CHECK (notes[1].ref.voice == 0);
+    CHECK (notes[2].ref == notes[1].ref.partner());
+    CHECK (notes[1].start == notes[2].start);
+    CHECK (notes[1].end == notes[2].end);
+
+    auto upperOf = [] (const std::vector<ui::PitchNote>& n) { return n[1].playedCents > n[2].playedCents ? n[1] : n[2]; };
+    auto lowerOf = [] (const std::vector<ui::PitchNote>& n) { return n[1].playedCents > n[2].playedCents ? n[2] : n[1]; };
+    auto upper = upperOf (notes), lower = lowerOf (notes);
+
+    CHECK (upper.name == "D5");
+    CHECK (lower.name == "F4");
+    CHECK (upper.partnerName == "F4");
+    CHECK (lower.partnerName == "D5");
+
+    for (const auto& n : { upper, lower })
+    {
+        INFO (n.name);
+        CHECK (n.correctable);
+        CHECK_FALSE (n.edited);
+        CHECK (n.correctedCents == Approx (n.playedCents));
+        CHECK (n.intonation != ui::Intonation::uncertain);
+    }
+
+    CHECK (upper.playedCents == Approx (7403.9).margin (6.0));
+    CHECK (lower.playedCents == Approx (6503.9).margin (6.0));
+    CHECK (upper.partnerCents == Approx (lower.correctedCents));
+
+    // The main string has its musical target; the other belongs a pure major sixth from it, so
+    // as played (a tempered sixth) one of the two strings reads about 16 cents off.
+    const auto main = notes[1]; // copies, since notes is reassigned below
+    const auto other = notes[2];
+    CHECK (std::abs (other.targetCents - main.targetCents) == Approx (884.36).margin (0.01));
+    CHECK (std::abs (main.deviationCents) < 6.0);
+    CHECK (std::abs (other.deviationCents) == Approx (15.6).margin (6.0));
+    CHECK (other.intonation == ui::Intonation::noticeable);
+
+    // Curves: the other string has its own, only inside the double stop.
+    ui::PitchCurves curves;
+    pitch->getPitchCurves (main.start, main.end, 40, curves);
+    CHECK (curves.played[20] == Approx (main.playedCents).margin (20.0));
+    CHECK (curves.secondPlayed[20] == Approx (other.playedCents).margin (20.0));
+    pitch->getPitchCurves (notes[0].start, notes[0].end, 40, curves);
+    CHECK (std::isnan (curves.secondPlayed[20]));
+
+    // Fix the other string alone: it goes to its target, the main string stays as played.
+    ui::NoteCorrection fix;
+    pitch->correctNotes ({ other.ref }, fix);
+    CHECK (m.getUndoDescription() == "Correct Note");
+    notes = pitch->getPitchNotes (all);
+    CHECK (notes[2].edited);
+    CHECK (notes[2].correctedCents == Approx (notes[2].targetCents).margin (0.5));
+    CHECK (notes[2].intonation == ui::Intonation::inTune);
+    CHECK_FALSE (notes[1].edited);
+    CHECK (notes[1].correctedCents == Approx (notes[1].playedCents));
+
+    pitch->getPitchCurves (notes[2].start, notes[2].end, 40, curves);
+    CHECK (curves.secondCorrected[20] - curves.secondPlayed[20] == Approx (notes[2].correctedCents - notes[2].playedCents).margin (1.0));
+    CHECK (curves.corrected[20] == Approx (curves.played[20]).margin (0.5));
+    m.undo();
+    CHECK_FALSE (pitch->getPitchNotes (all)[2].edited);
+
+    // Fix both: the double stop rings (a pure sixth), each string on its target.
+    pitch->correctNotes ({ main.ref, other.ref }, fix);
+    CHECK (m.getUndoDescription() == "Correct Notes");
+    notes = pitch->getPitchNotes (all);
+    CHECK (notes[1].edited);
+    CHECK (notes[2].edited);
+    CHECK (notes[1].correctedCents == Approx (notes[1].targetCents).margin (0.5));
+    CHECK (notes[2].correctedCents == Approx (notes[2].targetCents).margin (0.5));
+    CHECK (std::abs (notes[2].correctedCents - notes[1].correctedCents) == Approx (884.36).margin (0.5));
+
+    // Fixed as a whole, it follows a new reference A.
+    const auto before = notes[1].correctedCents;
+    const auto targetBefore = notes[1].targetCents;
+    pitch->setPitchSettings ({ equal, 0, 442.0 });
+    notes = pitch->getPitchNotes (all);
+    CHECK (notes[1].targetCents > targetBefore + 0.5);
+    CHECK (notes[1].correctedCents == Approx (notes[1].targetCents).margin (0.5));
+    CHECK (notes[2].correctedCents == Approx (notes[2].targetCents).margin (0.5));
+    m.undo();
+    notes = pitch->getPitchNotes (all);
+    CHECK (notes[1].correctedCents == Approx (before).margin (0.01));
+
+    // Drag the main string 10 cents up: the other string stays where it sounds.
+    const auto otherBefore = notes[2].correctedCents;
+    pitch->retargetNotes ({ { notes[1].ref, notes[1].correctedCents + 10.0 } });
+    CHECK (m.getUndoDescription() == "Move Note");
+    notes = pitch->getPitchNotes (all);
+    CHECK (notes[1].correctedCents == Approx (before + 10.0).margin (0.01));
+    CHECK (notes[2].correctedCents == Approx (otherBefore).margin (0.01));
+    CHECK (notes[1].edited);
+    CHECK (notes[2].edited);
+
+    // Reset the other string: back as played, the main string keeps its move.
+    pitch->resetNotes ({ notes[2].ref });
+    CHECK (m.getUndoDescription() == "Reset Notes");
+    notes = pitch->getPitchNotes (all);
+    CHECK_FALSE (notes[2].edited);
+    CHECK (notes[2].correctedCents == Approx (notes[2].playedCents).margin (0.01));
+    CHECK (notes[1].correctedCents == Approx (before + 10.0).margin (0.01));
+
+    // Reset the main string too: nothing left.
+    pitch->resetNotes ({ notes[1].ref });
+    notes = pitch->getPitchNotes (all);
+    CHECK_FALSE (notes[1].edited);
+    CHECK_FALSE (notes[2].edited);
+    CHECK (notes[1].correctedCents == Approx (notes[1].playedCents));
+
+    // Compare A/B: a fixed double stop is heard as played with the correction off, and moving
+    // one string then keeps the other where it goes with the correction on.
+    pitch->correctNotes ({ notes[1].ref, notes[2].ref }, fix);
+    notes = pitch->getPitchNotes (all);
+    const auto fixedOther = notes[2].correctedCents;
+    pitch->setCorrectionOn (all, false);
+    notes = pitch->getPitchNotes (all);
+    CHECK (notes[2].correctedCents == Approx (notes[2].playedCents));
+    pitch->retargetNotes ({ { notes[1].ref, notes[1].targetCents } });
+    pitch->setCorrectionOn (all, true);
+    notes = pitch->getPitchNotes (all);
+    CHECK (notes[2].correctedCents == Approx (fixedOther).margin (0.01));
+
+    // An edit from before strings could be fixed together (a target for the main string only,
+    // the other left as played) keeps sounding the same when the next correction is written.
+    {
+        auto analysis = f.workspace->getPitch().getAnalysis (clip.source);
+        REQUIRE (analysis != nullptr);
+        const auto& stop = analysis->notes[1];
+        REQUIRE (stop.isDoubleStop());
+
+        auto old = f.workspace->getPitch().getEdit (clip.source);
+        old.settings.correctDoubleStops = false;
+        old.noteEdits.clear();
+        pitchcore::NoteEdit e;
+        e.start = stop.start;
+        e.end = stop.end;
+        e.targetCents = stop.centerCents + 12.0;
+        e.amount = 1.0;
+        old.noteEdits.push_back (e);
+        f.workspace->getPitch().setEdit (clip.source, old, "Old Edit");
+    }
+
+    notes = pitch->getPitchNotes (all);
+    CHECK (notes[1].correctedCents == Approx (notes[1].playedCents + 12.0).margin (0.01));
+    CHECK (notes[2].correctedCents == Approx (notes[2].playedCents).margin (0.01));
+    pitch->correctNotes ({ notes[0].ref }, fix);
+    notes = pitch->getPitchNotes (all);
+    CHECK (notes[1].correctedCents == Approx (notes[1].playedCents + 12.0).margin (0.01));
+    CHECK (notes[2].correctedCents == Approx (notes[2].playedCents).margin (0.01));
+    CHECK_FALSE (notes[2].edited);
+}
+
 TEST_CASE ("Pitch: the comp's notes against their targets, corrected one undo step at a time", "[ui][adapter][pitch]")
 {
     Fixture f;
@@ -924,18 +1257,19 @@ TEST_CASE ("Pitch: the comp's notes against their targets, corrected one undo st
         CHECK (notes[i].correctedCents == Approx (notes[i].playedCents));
     }
 
-    const auto& sharp = notes[3];
+    const auto sharp = notes[3];
     CHECK (sharp.deviationCents == Approx (30.0).margin (5.0));
     CHECK (sharp.intonation == ui::Intonation::clearlyOut);
     CHECK (notes[1].intonation == ui::Intonation::inTune);
     CHECK (std::abs (notes[1].deviationCents) < 5.0);
 
     // Curves: pitched inside the notes, silent in the gaps; nothing corrected yet.
-    std::vector<float> played, corrected;
-    pitch->getPitchCurves (sharp.start, sharp.end, 50, played, corrected);
-    REQUIRE (played.size() == 50);
-    CHECK (played[25] == Approx (sharp.playedCents).margin (15.0));
-    CHECK (corrected[25] == Approx (played[25]));
+    ui::PitchCurves curves;
+    pitch->getPitchCurves (sharp.start, sharp.end, 50, curves);
+    REQUIRE (curves.played.size() == 50);
+    CHECK (curves.played[25] == Approx (sharp.playedCents).margin (15.0));
+    CHECK (curves.corrected[25] == Approx (curves.played[25]));
+    CHECK (std::isnan (curves.secondPlayed[25]));   // no double stop here
 
     // Fix the sharp F: one undo step, it now sounds on its target.
     ui::NoteCorrection fix;
@@ -948,8 +1282,8 @@ TEST_CASE ("Pitch: the comp's notes against their targets, corrected one undo st
     CHECK_FALSE (notes[2].edited);
     CHECK (pitch->isCorrectionOn (all));
 
-    pitch->getPitchCurves (notes[3].start, notes[3].end, 50, played, corrected);
-    CHECK (corrected[25] == Approx (played[25] - 30.0f).margin (6.0));
+    pitch->getPitchCurves (notes[3].start, notes[3].end, 50, curves);
+    CHECK (curves.corrected[25] == Approx (curves.played[25] - 30.0f).margin (6.0));
 
     // Compare A/B
     pitch->setCorrectionOn (all, false);
@@ -1343,3 +1677,96 @@ TEST_CASE ("Edit: split, gain, fades, silence and delete on every track, each on
     CHECK (edit->getEditFadeShape() == ui::EditFadeShape::linear);
     CHECK (m.getUndoDescription() == undoName);
 }
+
+#if FERMATA_HAS_REPAIRCORE
+TEST_CASE ("Edit: background noise reduction, from the room tone or a learnt pause, each change one step", "[ui][adapter][edit][repair]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    auto* edit = m.getEditModel();
+    REQUIRE (edit != nullptr);
+    auto* repair = edit->getRepair();
+    REQUIRE (repair != nullptr);
+    REQUIRE (f.workspace->newSession (f.folder, "Noise", 48000.0).wasOk());
+    f.workspace->dispatchPendingMessages();
+
+    const auto file = writeTone (f.session().getAudioFolder().getChildFile ("tone.wav"), 48000.0, 6.0, 0.3f);
+    const auto track = f.ops().addTrack ("Violin", 1, 0);
+    SourceData src;
+    src.file = f.session().makeRelativePath (file);
+    src.numChannels = 1;
+    src.length = f.seconds (6.0);
+    src.sampleRate = 48000.0;
+    src.origin = "recorded";
+    src.take = f.session().allocateTakeNumber();
+    ClipData clip;
+    clip.source = f.ops().addSource (src);
+    clip.take = src.take;
+    clip.length = f.seconds (6.0);
+    clip.lane = 1;
+    REQUIRE (f.ops().addClip (track, clip) != 0);
+    clip.lane = compLane;
+    REQUIRE (f.ops().addClip (track, clip) != 0);
+
+    // Off until asked for
+    auto n = repair->getNoiseReduction();
+    CHECK_FALSE (n.enabled);
+    CHECK (n.reduceDb == Approx (12.0f));
+    CHECK (n.sensitivity == Approx (0.5f));
+    CHECK_FALSE (n.learned);
+
+    n.enabled = true;
+    n.reduceDb = 18.0f;
+    n.sensitivity = 0.7f;
+    auto version = repair->getRepairVersion();
+    repair->setNoiseReduction (n);
+    CHECK (repair->getRepairVersion() != version);
+    CHECK (m.getUndoDescription() == "Noise Reduction 18 dB");
+    n = repair->getNoiseReduction();
+    CHECK (n.enabled);
+    CHECK (n.reduceDb == Approx (18.0f));
+    CHECK (n.sensitivity == Approx (0.7f));
+
+    // A slider drag is one step, named for where it ends.
+    m.beginGesture ("Noise Reduction");
+    for (auto db : { 20.0f, 24.0f, 22.0f })
+    {
+        n.reduceDb = db;
+        repair->setNoiseReduction (n);
+    }
+    m.endGesture();
+    CHECK (m.getUndoDescription() == "Noise Reduction 22 dB");
+    m.undo();
+    CHECK (repair->getNoiseReduction().reduceDb == Approx (18.0f));
+
+    // Learning needs at least 50 ms of the comp.
+    const auto tooShort = repair->learnNoiseProfile (f.seconds (1.0), f.seconds (1.02));
+    CHECK (tooShort.failed());
+    CHECK (tooShort.getErrorMessage().contains ("50 ms"));
+    CHECK_FALSE (repair->getNoiseReduction().learned);
+
+    // Learnt from a pause while off: it comes on in the same step.
+    n = repair->getNoiseReduction();
+    n.enabled = false;
+    repair->setNoiseReduction (n);
+    CHECK (m.getUndoDescription() == "Noise Reduction Off");
+    const auto learnt = repair->learnNoiseProfile (f.seconds (2.0), f.seconds (2.5));
+    REQUIRE (learnt.wasOk());
+    CHECK (m.getUndoDescription() == "Learn Noise Profile");
+    n = repair->getNoiseReduction();
+    CHECK (n.learned);
+    CHECK (n.enabled);
+    m.undo();
+    n = repair->getNoiseReduction();
+    CHECK_FALSE (n.learned);
+    CHECK_FALSE (n.enabled);
+    m.redo();
+    CHECK (repair->getNoiseReduction().learned);
+
+    // Back to the room tone
+    repair->forgetNoiseProfile();
+    CHECK (m.getUndoDescription() == "Forget Noise Profile");
+    CHECK_FALSE (repair->getNoiseReduction().learned);
+    CHECK (repair->getNoiseReduction().enabled);
+}
+#endif

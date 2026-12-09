@@ -164,6 +164,20 @@ static int writeSnapshots (const juce::File& dir)
             return 1;
     }
 
+    // The Pitch page with one string of a double stop selected: the F4 under C5
+    shell.setWorkspace (ui::HeaderBar::pitch);
+    model.park (DemoComp::bar (106.8) / DemoComp::rate);
+
+    if (auto* page = shell.getPitchPage())
+    {
+        page->setVisibleRange (DemoComp::bar (104) - 20000, DemoComp::bar (113) - 60000);
+        page->selectNotes ({ model.getDemoPitch().doubleStopString() });
+        shell.refreshAll();
+
+        if (! save ("pitch-double-stop"))
+            return 1;
+    }
+
     return 0;
 }
 
