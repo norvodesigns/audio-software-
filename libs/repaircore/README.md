@@ -47,8 +47,8 @@ the input exactly.
 ## Tests and evaluation
 
 `tests/` (Catch2) run on synthetic playing: detection and naming of planted noises with no false
-alarms on clean playing, heal and room-tone behaviour, noise reduction, bit-exactness of chunked
-renders.
+alarms on clean playing (including fast legato with hard accents), heal and room-tone behaviour,
+noise reduction, bit-exactness of chunked renders.
 
 `repaircore-eval <recording.wav> [--seeds N] [--out dir]` (built when repaircore is the top-level
 project) plants synthetic noises into a real recording at levels relative to the playing, and
@@ -60,9 +60,20 @@ noises under the playing):
 
 | | found | named right | other detections |
 |---|---|---|---|
-| Garner Allemanda | 71 % | 90 % of found | 0 |
-| Garner Double | 61 % | 86 % | 0 |
+| Garner Allemanda | 71 % | 92 % of found | 0 |
+| Garner Double | 61 % | 88 % | 0 |
 | Telmanyi Adagio | 73 % | 90 % | 0 |
+
+"Other detections" leaves out what the recording already shows before any noise is planted, so
+false alarms are measured on the clean recordings themselves: on all of Garner's Partita No. 1
+(eight movements, 21 min) and Telmanyi's Sonata No. 1 (18 min), studio recordings with no
+audible noises, the analysis reports 2.4 "noises" a minute (it was 6.1). Most were the playing
+itself at note changes: a hard attack's scratch, or a window holding two notes. Frames near a
+change of the main note are now judged against the residual that note changes usually bring in
+that recording (its 90th percentile, against the 75th where notes hold), unless the rise lifts
+most bands 9 dB or more above their background at once, as a cough does. Detection of planted
+noises is unchanged (coughs 19 of 20 in all four test recordings, page turns 38 of 40, rumble 20
+of 20) and naming improved slightly.
 
 Page turns, coughs and rumble are found every time or nearly, and named right 14 of 15 times or
 better (coughs and rumble used to come out as "other": under the music a cough barely lifts the

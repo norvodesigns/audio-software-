@@ -77,7 +77,9 @@ struct AnalysisSettings {
 
 /// Result of analysing one source.
 struct Analysis {
-    static constexpr int kFormatVersion = 1;
+    /// Raised when what the analysis finds changes, so cached analyses are made again
+    /// (2: bow noise at note changes is no longer reported).
+    static constexpr int kFormatVersion = 2;
 
     double sampleRate = 48000.0;
     SampleIndex numSamples = 0;
