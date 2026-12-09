@@ -453,6 +453,52 @@ TEST_CASE ("Noise repair works on the comp as heard: stacked takes, muted clips,
     CHECK (ws.getRepair().getAnalysis (roomTake) != nullptr);
 }
 
+TEST_CASE ("Asking for a render while one is running ends rendered, not stuck rendering", "[repair][integration]")
+{
+    test::JuceEnvironment env;
+    test::TempFolder tmp;
+    Workspace ws (tmp.folder.getChildFile ("settings.xml"), false);
+    REQUIRE (ws.newSession (tmp.folder, "Partita", rate).wasOk());
+    auto& session = ws.getSession();
+    auto& ops = ws.getEditOps();
+
+    auto take = cleanTake (5);
+    const auto page = pageTurn (11, 0.05f);
+    for (juce::int64 i = 0; i < pageLength; ++i)
+        take[static_cast<size_t> (pageAt + i)] += page[static_cast<size_t> (i)];
+    auto file = test::writeWav (session.getAudioFolder().getChildFile ("Violin.wav"), rate, 1, length,
+                                [&] (int, juce::int64 i) { return take[static_cast<size_t> (i)]; });
+    const auto source = test::addSourceForFile (session, ops, file, 1, length, 1);
+    ClipData clip;
+    clip.source = source;
+    clip.length = length;
+    REQUIRE (ops.addClip (ops.addTrack ("Violin", 1, 0), clip) != 0);
+
+    auto& repair = ws.getRepair();
+    std::optional<juce::Result> analysed;
+    repair.analyse (source, [&] (juce::Result r) { analysed = r; });
+    REQUIRE (pumpUntil ([&] { return analysed.has_value(); }));
+    REQUIRE (analysed->wasOk());
+    REQUIRE (repair.heal ({}, pageAt, pageAt + pageLength, 300.0f, 0.0f, {}, RepairService::NoiseKind::pageTurn).isNotEmpty());
+
+    // The first request starts the render; the second arrives while it runs, and is answered by
+    // the same render since the edits haven't changed.
+    std::optional<juce::Result> first, second;
+    repair.renderNow (source, [&] (juce::Result r) { first = r; });
+    repair.renderNow (source, [&] (juce::Result r) { second = r; });
+    CHECK (repair.getState (source) == RepairService::State::rendering);
+    REQUIRE (pumpUntil ([&] { return first.has_value() && second.has_value(); }));
+    CHECK (first->wasOk());
+    CHECK (second->wasOk());
+    CHECK (session.getRepairState (source).renderIsCurrent());
+    CHECK (repair.getState (source) == RepairService::State::analysed);
+
+    // Nor does the edit timer leave it rendering.
+    for (int i = 0; i < 20; ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+    CHECK (repair.getState (source) == RepairService::State::analysed);
+}
+
 #if FERMATA_HAS_PITCHCORE
 TEST_CASE ("Pitch correction is applied over the repaired audio, and follows the A/B switch", "[repair][pitch]")
 {

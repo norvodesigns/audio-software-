@@ -1399,13 +1399,18 @@ void RepairService::startRender (Uid source)
         else if (res.getErrorMessage() != cancelledMessage)
         {
             entry.error = res.getErrorMessage();
+            entry.renderPending = false; // reported as failed; the next edit tries again
             self->finishRenderWaiters (source, res);
             self->sendChangeMessage();
             return;
         }
 
         if (upToDate (self->session->getRepairState (source), self->sources))
+        {
+            // A request that came in while this ran (renderNow) is answered by this render.
+            entry.renderPending = false;
             self->finishRenderWaiters (source, juce::Result::ok());
+        }
         else if (entry.renderPending || res.wasOk())
             self->startRender (source);
         else
