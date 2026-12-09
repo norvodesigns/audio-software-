@@ -360,6 +360,7 @@ TEST_CASE ("Imported files arrive as takes on the existing track", "[engine][int
     // One track (made for the first import), a take lane per file, take numbers in order.
     auto tracks = session.getTracks();
     REQUIRE (tracks.size() == 1);
+    CHECK (tracks.front().name == "Allemande"); // what the takes' names share, not one take's name
     const auto track = tracks.front().uid;
     auto lane1 = session.getClips (track, 1);
     auto lane2 = session.getClips (track, 2);

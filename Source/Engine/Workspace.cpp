@@ -1,5 +1,7 @@
 #include "Workspace.h"
 
+#include <cstring>
+
 namespace fermata
 {
 
@@ -306,6 +308,35 @@ juce::Result Workspace::startRecording()
 
 namespace
 {
+    /** A name for the track that imported takes start: what their names share, without the take
+        number or the word "take" ("Allemande take 1", "Allemande take 2" -> "Allemande"; "Takes"
+        when they share nothing more). */
+    juce::String trackNameForTakes (const juce::StringArray& names)
+    {
+        if (names.isEmpty())
+            return {};
+        auto common = names[0];
+        for (const auto& n : names)
+            while (! n.startsWith (common))
+                common = common.dropLastCharacters (1);
+
+        auto isTail = [] (juce::juce_wchar c) { return juce::CharacterFunctions::isDigit (c) || juce::CharacterFunctions::isWhitespace (c) || juce::String ("-_.#()").containsChar (c); };
+        auto trimTail = [&] (juce::String s)
+        {
+            while (s.isNotEmpty() && isTail (s.getLastCharacter()))
+                s = s.dropLastCharacters (1);
+            return s;
+        };
+        common = trimTail (common);
+        for (const auto* word : { "take", "Take", "TAKE", "tk", "Tk", "TK" })
+            if (common.endsWith (word))
+            {
+                common = trimTail (common.dropLastCharacters (static_cast<int> (std::strlen (word))));
+                break;
+            }
+        return common.isNotEmpty() ? common : juce::String ("Takes");
+    }
+
     /** Crossfade where an imported take meets comp material already there (the Comp page's default). */
     SampleTime importCrossfade (double sampleRate)
     {
@@ -367,7 +398,10 @@ void Workspace::importFiles (const juce::Array<juce::File>& files, Uid track, Sa
                       if (targetTrack == 0)
                       {
                           const auto& first = results->front().second;
-                          targetTrack = editOps->addTrack (first.name, juce::jlimit (1, 2, first.numChannels), 0);
+                          juce::StringArray names;
+                          for (const auto& imported : *results)
+                              names.add (imported.second.name);
+                          targetTrack = editOps->addTrack (trackNameForTakes (names), juce::jlimit (1, 2, first.numChannels), 0);
                       }
 
                       for (size_t i = 0; i < results->size(); ++i)
