@@ -46,7 +46,7 @@ struct SourceData
     SampleTime length = 0;
     double sampleRate = 0;
     juce::String origin;         ///< "recorded", "imported" or "rendered"
-    int take = 0;                ///< record pass number for recorded sources, 0 otherwise
+    int take = 0;                ///< take number for recorded and imported takes, 0 otherwise
     juce::String name;
 
     static SourceData fromTree (const juce::ValueTree&);

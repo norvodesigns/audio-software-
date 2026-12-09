@@ -325,3 +325,83 @@ TEST_CASE ("Input monitoring follows the track's monitor mode", "[engine][integr
     dev->drive (input);
     CHECK (dev->captured[0].back() == Approx (0.0f).margin (1e-6));
 }
+
+TEST_CASE ("Imported files arrive as takes on the existing track", "[engine][integration][takes]")
+{
+    test::JuceEnvironment env;
+    test::TempFolder tmp;
+    Workspace ws (tmp.folder.getChildFile ("settings.xml"), false);
+    REQUIRE (ws.newSession (tmp.folder, "Partita", 48000.0).wasOk());
+    auto& session = ws.getSession();
+    auto& ops = ws.getEditOps();
+
+    // Three takes recorded elsewhere, the third longer than the others.
+    auto inbox = tmp.folder.getChildFile ("Inbox");
+    inbox.createDirectory();
+    juce::Array<juce::File> files;
+    const juce::int64 lengths[] = { 48000, 36000, 72000 };
+    for (int i = 0; i < 3; ++i)
+        files.add (test::writeWav (inbox.getChildFile ("Allemande take " + juce::String (i + 1) + ".wav"), 48000.0, 2, lengths[i],
+                                   [i] (int, juce::int64) { return 0.1f * static_cast<float> (i + 1); }));
+
+    auto import = [&] (const juce::Array<juce::File>& which, SampleTime at)
+    {
+        std::optional<juce::Result> result;
+        ws.importFiles (which, 0, at, [&] (juce::Result r) { result = r; });
+        const auto deadline = juce::Time::getMillisecondCounter() + 60000;
+        while (! result.has_value() && juce::Time::getMillisecondCounter() < deadline)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+        REQUIRE (result.has_value());
+        REQUIRE (result->wasOk());
+    };
+
+    import ({ files[0], files[1] }, 0);
+
+    // One track (made for the first import), a take lane per file, take numbers in order.
+    auto tracks = session.getTracks();
+    REQUIRE (tracks.size() == 1);
+    const auto track = tracks.front().uid;
+    auto lane1 = session.getClips (track, 1);
+    auto lane2 = session.getClips (track, 2);
+    REQUIRE (lane1.size() == 1);
+    REQUIRE (lane2.size() == 1);
+    CHECK (lane1[0].take == 1);
+    CHECK (lane2[0].take == 2);
+    CHECK (lane1[0].start == 0);
+    CHECK (lane2[0].start == 0);
+    CHECK (lane1[0].length == 48000);
+    CHECK (lane2[0].length == 36000);
+    CHECK (session.getLastTakeNumber() == 2);
+    for (const auto& s : session.getSources())
+        CHECK (s.take >= 1);
+
+    // The comp plays take 1; take 2 is shorter, so it adds nothing.
+    auto comp = session.getClips (track, compLane);
+    REQUIRE (comp.size() == 1);
+    CHECK (comp[0].take == 1);
+    CHECK (comp[0].start == 0);
+    CHECK (comp[0].length == 48000);
+    CHECK (ops.getUndoDescription() == "Import Takes 1-2");
+
+    // A later import joins the same track as take 3 and fills the comp only past its end.
+    import ({ files[2] }, 0);
+    REQUIRE (session.getTracks().size() == 1);
+    auto lane3 = session.getClips (track, 3);
+    REQUIRE (lane3.size() == 1);
+    CHECK (lane3[0].take == 3);
+    comp = session.getClips (track, compLane);
+    std::sort (comp.begin(), comp.end(), [] (auto& a, auto& b) { return a.start < b.start; });
+    REQUIRE (comp.size() == 2);
+    CHECK (comp[0].take == 1);
+    CHECK (comp[0].length == 48000);
+    CHECK (comp[1].take == 3);
+    CHECK (comp[1].start == 48000 - 480);  // a 20 ms crossfade centred on the join
+    CHECK (comp[1].fadeIn == 960);
+    CHECK (comp[1].end() == 72000);
+    CHECK (ops.getUndoDescription() == "Import Take 3");
+
+    // One undo removes the whole import.
+    REQUIRE (ops.undo());
+    CHECK (session.getClips (track, 3).empty());
+    CHECK (session.getClips (track, compLane).size() == 1);
+}

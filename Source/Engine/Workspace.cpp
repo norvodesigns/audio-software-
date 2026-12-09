@@ -304,6 +304,15 @@ juce::Result Workspace::startRecording()
     return engine->record();
 }
 
+namespace
+{
+    /** Crossfade where an imported take meets comp material already there (the Comp page's default). */
+    SampleTime importCrossfade (double sampleRate)
+    {
+        return static_cast<SampleTime> (std::llround (0.020 * sampleRate));
+    }
+}
+
 void Workspace::importFiles (const juce::Array<juce::File>& files, Uid track, SampleTime position,
                              std::function<void (juce::Result)> done)
 {
@@ -341,25 +350,55 @@ void Workspace::importFiles (const juce::Array<juce::File>& files, Uid track, Sa
 
                   if (! results->empty())
                   {
-                      EditOps::Gesture gesture (*editOps, "Import Audio");
-                      auto at = position;
+                      // Take numbers are allocated like a recording pass's (not undoable, never reused).
+                      std::vector<int> takes;
+                      for (size_t i = 0; i < results->size(); ++i)
+                          takes.push_back (session->allocateTakeNumber());
 
-                      for (auto& [file, data] : *results)
+                      const auto undoName = takes.size() == 1
+                                              ? "Import Take " + juce::String (takes.front())
+                                              : "Import Takes " + juce::String (takes.front()) + "-" + juce::String (takes.back());
+                      EditOps::Gesture gesture (*editOps, undoName);
+
+                      auto targetTrack = track;
+                      if (targetTrack == 0)
+                          if (const auto existing = session->getTracks(); ! existing.empty())
+                              targetTrack = existing.front().uid;
+                      if (targetTrack == 0)
                       {
+                          const auto& first = results->front().second;
+                          targetTrack = editOps->addTrack (first.name, juce::jlimit (1, 2, first.numChannels), 0);
+                      }
+
+                      for (size_t i = 0; i < results->size(); ++i)
+                      {
+                          auto& data = (*results)[i].second;
                           data.file = session->makeRelativePath (juce::File (data.file));
+                          data.take = takes[i];
                           const auto sourceUid = editOps->addSource (data);
 
-                          auto targetTrack = track;
-                          if (targetTrack == 0)
-                              targetTrack = editOps->addTrack (data.name, juce::jlimit (1, 2, data.numChannels), 0);
+                          // Lowest take lane with room, as for a recorded take.
+                          int lane = 1;
+                          for (;; ++lane)
+                          {
+                              bool free = true;
+                              for (const auto& c : session->getClips (targetTrack, lane))
+                                  if (c.start < position + data.length && position < c.end())
+                                      free = false;
+                              if (free)
+                                  break;
+                          }
 
                           ClipData clip;
                           clip.source = sourceUid;
-                          clip.start = track == 0 ? position : at;
+                          clip.start = position;
                           clip.length = data.length;
-                          clip.name = data.name;
-                          editOps->addClip (targetTrack, clip);
-                          at += data.length;
+                          clip.take = takes[i];
+                          clip.lane = lane;
+                          clip.name = "Take " + juce::String (takes[i]);
+                          clip.uid = editOps->addClip (targetTrack, clip);
+                          if (clip.uid != 0)
+                              editOps->fillCompGaps (targetTrack, clip, importCrossfade (session->getSampleRate()));
                       }
                   }
 

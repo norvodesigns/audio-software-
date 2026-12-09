@@ -1,5 +1,7 @@
 #include "EditOps.h"
 
+#include <algorithm>
+
 namespace fermata
 {
 
@@ -673,6 +675,44 @@ juce::Array<Uid> EditOps::promoteTake (int take, SampleTime start, SampleTime en
             }
         }
     }
+
+    return created;
+}
+
+juce::Array<Uid> EditOps::fillCompGaps (Uid trackUid, const ClipData& takeClip, SampleTime xfadeLength, FadeCurve curve)
+{
+    juce::Array<Uid> created;
+    auto track = session.findTrack (trackUid);
+    if (! track.isValid() || takeClip.lane < 1 || takeClip.length <= 0)
+        return created;
+
+    // The parts of the take's range that no comp clip covers.
+    std::vector<std::pair<SampleTime, SampleTime>> covered;
+    for (auto c : clipsOnLane (track, compLane))
+        if (const auto d = ClipData::fromTree (c); d.start < takeClip.end() && d.end() > takeClip.start)
+            covered.emplace_back (d.start, d.end());
+    std::sort (covered.begin(), covered.end());
+
+    std::vector<std::pair<SampleTime, SampleTime>> gaps;
+    auto cursor = takeClip.start;
+    for (const auto& [a, b] : covered)
+    {
+        if (a > cursor)
+            gaps.emplace_back (cursor, a);
+        cursor = juce::jmax (cursor, b);
+    }
+    if (cursor < takeClip.end())
+        gaps.emplace_back (cursor, takeClip.end());
+
+    if (gaps.empty())
+        return created;
+
+    beginTransaction ("Comp Take " + juce::String (takeClip.take));
+    Nesting nesting (*this);
+
+    for (const auto& [a, b] : gaps)
+        if (auto uid = overlayOnComp (track, takeClip, a, b, a, xfadeLength, curve, true); uid != 0)
+            created.add (uid);
 
     return created;
 }
