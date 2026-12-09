@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numeric>
 
 namespace pitchcore::detail {
@@ -77,6 +78,24 @@ void centreCurve(const Analysis& A, const AnalysisSettings& S, const std::vector
 
     const auto ext = findExtrema(ps, a, b, 3.0);
     if (ext.size() < 4) return;
+    // A trill alternates between two held pitches with quick finger changes; vibrato is a smooth,
+    // roughly sinusoidal oscillation. Compare the steepest slope of each half cycle with that of a
+    // sinusoid of the same extent and duration (pi/2 * extent / duration).
+    auto isTrill = [&](const std::vector<double>& sm, const std::vector<Extremum>& ex, size_t from, size_t to) {
+        std::vector<double> ratios;
+        for (size_t j = from; j < to; ++j) {
+            const int f0 = ex[j].frame, f1 = ex[j + 1].frame;
+            const double extent = std::abs(ex[j + 1].value - ex[j].value);
+            if (f1 - f0 < 2 || extent < 1.0) continue;
+            double steepest = 0.0;
+            for (int f = f0 + 1; f < f1; ++f)
+                steepest = std::max(steepest, 0.5 * std::abs(sm[static_cast<size_t>(f + 1)] - sm[static_cast<size_t>(f - 1)]));
+            ratios.push_back(steepest * (f1 - f0) / extent);
+        }
+        if (ratios.size() < 3) return false;
+        std::nth_element(ratios.begin(), ratios.begin() + static_cast<long>(ratios.size() / 2), ratios.end());
+        return ratios[ratios.size() / 2] > 2.2;  // sinusoid: 1.57
+    };
     const double minHalf = 0.5 / S.maxVibratoRateHz, maxHalf = 0.5 / S.minVibratoRateHz;
     auto validPair = [&](size_t k) {
         const double dt = (ext[k + 1].frame - ext[k].frame) * hopSec;
@@ -97,6 +116,10 @@ void centreCurve(const Analysis& A, const AnalysisSettings& S, const std::vector
         size_t e = k;  // chain covers extrema k .. e+1
         while (e + 1 < ext.size() && validPair(e) && (e == k || continues(e))) ++e;
         // extrema k .. e are connected by valid half cycles (e - k half cycles)
+        if (e - k >= 3 && isTrill(ps, ext, k, e)) {
+            k = e;  // a trill: keep its notes (the 5-frame average stays sharp)
+            continue;
+        }
         if (e - k >= 3) {
             std::vector<std::pair<int, double>> pts;
             for (size_t j = k + 1; j + 1 <= e; ++j) {
@@ -138,6 +161,56 @@ void centreCurve(const Analysis& A, const AnalysisSettings& S, const std::vector
         }
         k = (e > k) ? e : k + 1;
     }
+}
+
+// Vibrato also swings the level through the body resonances, often by several dB, and the swing
+// can be steep. Such a dip comes back every vibrato cycle: true when the vibrato excursion
+// (pitch minus its vibrato-free centre) around frame i is clear and an equally deep dip lies one
+// vibrato period before or after i.
+bool vibratoDipRecurs(const Analysis& A, const std::vector<double>& p, const std::vector<double>& c, int s0, int s1,
+                      int i, int w, int lastSplit, double tolDb) {
+    const int lo = std::max(s0, i - 2 * w), hi = std::min(s1 - 1, i + 2 * w);
+    // Vibrato period from the autocorrelation of the excursion; it must be clearly periodic.
+    std::vector<double> v;
+    v.reserve(static_cast<size_t>(hi - lo + 1));
+    double vv = 0.0;
+    for (int k = lo; k <= hi; ++k) {
+        const double e = p[static_cast<size_t>(k)] - c[static_cast<size_t>(k)];
+        v.push_back(isNaN(e) ? 0.0 : e);
+        vv += v.back() * v.back();
+    }
+    const int len = static_cast<int>(v.size());
+    if (len < 8 || std::sqrt(vv / len) < 5.0) return false;
+    const double fps = A.sampleRate / A.hopSize;
+    const int minLag = std::max(2, static_cast<int>(fps / 8.5)), maxLag = std::min(len / 2, static_cast<int>(fps / 4.5));
+    double best = 0.0;
+    int bestLag = 0;
+    for (int L = minLag; L <= maxLag; ++L) {
+        double xy = 0.0, xx = 0.0, yy = 0.0;
+        for (int k = 0; k + L < len; ++k) {
+            xy += v[static_cast<size_t>(k)] * v[static_cast<size_t>(k + L)];
+            xx += v[static_cast<size_t>(k)] * v[static_cast<size_t>(k)];
+            yy += v[static_cast<size_t>(k + L)] * v[static_cast<size_t>(k + L)];
+        }
+        const double r = xx > 0.0 && yy > 0.0 ? xy / std::sqrt(xx * yy) : 0.0;
+        if (r > best) {
+            best = r;
+            bestLag = L;
+        }
+    }
+    // A clear peak strictly inside the vibrato range (4.5 to 8.5 Hz).
+    if (best < 0.6 || bestLag <= minLag || bestLag >= maxLag) return false;
+    const float ri = A.frames[static_cast<size_t>(i)].rmsDb;
+    const int P = bestLag, slack = std::max(1, P / 5);
+    for (int side = -1; side <= 1; side += 2) {
+        const int centre = i + side * P;
+        float m = 1e9f;
+        // (The previous re-articulation is a note boundary, not a vibrato dip.)
+        for (int k = centre - slack; k <= centre + slack; ++k)
+            if (k >= s0 && k < s1 && std::abs(k - lastSplit) > slack) m = std::min(m, A.frames[static_cast<size_t>(k)].rmsDb);
+        if (m <= ri + tolDb) return true;
+    }
+    return false;
 }
 
 }  // namespace
@@ -281,6 +354,30 @@ void computeNoteStats(const Analysis& A, const AnalysisSettings& S, Note& note) 
     note.vibratoDepthCents = m.vibratoDepthCents;
     note.driftCents = m.driftCents;
     note.correctable = note.confidence >= S.minCorrectableConfidence && aper < 0.4;
+
+    // Double stop: most of the note's inner frames show the same second pitch.
+    note.secondCents = std::numeric_limits<double>::quiet_NaN();
+    if (A.secondCents.size() == A.frames.size()) {
+        const int edge = (b - a) > 4 * framesFor(A, 0.04) ? framesFor(A, 0.04) : 0;
+        std::vector<double> second;
+        int voiced = 0;
+        for (int f = a + edge; f < b - edge; ++f) {
+            if (!A.frames[static_cast<size_t>(f)].voiced()) continue;
+            ++voiced;
+            const float c2 = A.secondCents[static_cast<size_t>(f)];
+            if (!std::isnan(c2)) second.push_back(c2);
+        }
+        if (voiced >= 4 && second.size() * 2 >= static_cast<size_t>(voiced)) {
+            const double med = median(second);
+            size_t agree = 0;
+            for (double c2 : second)
+                if (std::abs(c2 - med) <= 70.0) ++agree;
+            if (agree * 5 >= second.size() * 3) {
+                note.secondCents = med;
+                note.correctable = false;
+            }
+        }
+    }
 }
 
 void segmentNotes(Analysis& A, const AnalysisSettings& S) {
@@ -336,13 +433,20 @@ void segmentNotes(Analysis& A, const AnalysisSettings& S) {
             const int refWindow = framesFor(A, 0.2);
             float runPeak = -200.0f;
             for (int i = a; i < b; ++i) runPeak = std::max(runPeak, A.frames[static_cast<size_t>(i)].rmsDb);
-            int segStart = a, pendingStart = -1;
+            // refStart: where the current pitch began. It differs from segStart when the segment
+            // opened with a head too short to be a note (a scoop, or a few octave-error frames).
+            int segStart = a, refStart = a, pendingStart = -1;
             double pendingLevel = 0.0;
+            // Median of the recent centre: the first frames of a next note (a slow legato change)
+            // must not pull the reference towards it before the change is recognised.
+            std::vector<double> window;
             auto reference = [&](int upTo) {
-                const int from = std::max(segStart, upTo - refWindow);
-                double sum = 0.0;
-                for (int k = from; k < upTo; ++k) sum += c[static_cast<size_t>(k)];
-                return upTo > from ? sum / (upTo - from) : c[static_cast<size_t>(segStart)];
+                const int from = std::max(refStart, upTo - refWindow);
+                if (upTo <= from) return c[static_cast<size_t>(refStart)];
+                window.assign(c.begin() + from, c.begin() + upTo);
+                const auto m = window.begin() + static_cast<long>(window.size() / 2);
+                std::nth_element(window.begin(), m, window.end());
+                return *m;
             };
             for (int i = a + 1; i < b; ++i) {
                 const double ci = c[static_cast<size_t>(i)];
@@ -371,6 +475,7 @@ void segmentNotes(Analysis& A, const AnalysisSettings& S) {
                         bounds.push_back(j);
                         segStart = j;
                     }
+                    refStart = j;
                     pendingStart = -1;
                 }
             }
@@ -385,6 +490,7 @@ void segmentNotes(Analysis& A, const AnalysisSettings& S) {
             edges.push_back(b);
             const int w = framesFor(A, 0.12);
             const int localW = framesFor(A, 0.02);
+            const int attackW = framesFor(A, 0.03);
             for (size_t e = 0; e + 1 < edges.size(); ++e) {
                 const int s0 = edges[e], s1 = edges[e + 1];
                 all.push_back(s0);
@@ -405,11 +511,20 @@ void segmentNotes(Analysis& A, const AnalysisSettings& S) {
                         vpAround = std::max(vpAround, A.frames[static_cast<size_t>(k)].voicedProb);
                         apAround = std::min(apAround, A.frames[static_cast<size_t>(k)].aperiodicity);
                     }
+                    // A new stroke also attacks quickly: the level climbs back within ~30 ms, where a
+                    // vibrato-driven level swing takes a good part of a vibrato cycle (measured on
+                    // Telmanyi and Garner recordings against score-aligned repeated notes).
+                    float rise = ri;
+                    for (int k = i + 1; k <= std::min(s1 - 1, i + attackW); ++k) rise = std::max(rise, A.frames[static_cast<size_t>(k)].rmsDb);
+                    rise -= ri;
                     const auto& fi = A.frames[static_cast<size_t>(i)];
                     const float depth = std::min(before - ri, after - ri);
+                    // A quick rise alone is weaker evidence: a steep vibrato level swing looks alike.
                     const bool disturbed = fi.voicedProb < 0.5f * vpAround || fi.aperiodicity > apAround + 0.12f ||
                                            depth >= 2.0 * S.rearticulationDipDb;
-                    if (depth >= S.rearticulationDipDb && disturbed && i - last >= minNote) {
+                    const bool attack = rise >= S.rearticulationDipDb;
+                    if (depth >= S.rearticulationDipDb && i - last >= minNote &&
+                        (disturbed || (attack && !vibratoDipRecurs(A, p, c, s0, s1, i, w, last, 0.5 * S.rearticulationDipDb)))) {
                         all.push_back(i);
                         last = i;
                         i += minNote - 1;

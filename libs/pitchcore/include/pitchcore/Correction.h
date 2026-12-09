@@ -1,5 +1,6 @@
 #pragma once
 
+#include <limits>
 #include <optional>
 #include <vector>
 
@@ -19,12 +20,19 @@ struct CorrectionSettings {
     double vibratoScale = 1.0;    ///< 0..2: 1 keeps the player's vibrato exactly, 0 removes it.
     double driftCorrection = 0.0; ///< 0..1: 0 keeps slow pitch drift within a note, 1 flattens it.
     double toleranceCents = 0.0;  ///< Notes already within this distance of the target are left alone.
-    double transitionMs = 40.0;   ///< Smoothing of the correction between legato notes.
+    /// Legato joins: notes closer than max(this, 60 ms) are connected, and the correction follows the
+    /// played pitch from one to the next; repeated notes cross-fade over min(this, 20 ms).
+    double transitionMs = 40.0;
     double releaseHoldMs = 80.0;  ///< Keep a note's correction this long into its release / reverb tail.
     double releaseRampMs = 60.0;  ///< Then fade the correction out over this time.
     double attackRampMs = 15.0;   ///< Fade the correction in over this time before a note after a rest.
     bool preserveFormants = true; ///< Keep body resonances fixed (natural). Off = formants follow pitch.
     double formantShiftCents = 0.0; ///< Additional formant (timbre) shift inside corrected notes.
+    /// Double stops are left as played unless a note edit gives one of their notes a target. On:
+    /// the main note goes to its automatic target and the second note to the pure interval from it
+    /// (fifth 702 c, fourth 498, sixths 814 / 884, thirds 316 / 386, octave, unison) when the
+    /// played interval is within 30 c of one; otherwise the second note keeps its interval.
+    bool correctDoubleStops = false;
 };
 
 /// Per-note override. Edits are keyed by sample range so they survive re-analysis; an edit applies
@@ -37,6 +45,10 @@ struct NoteEdit {
     std::optional<double> vibratoScale;
     std::optional<double> driftCorrection;
     std::optional<double> formantShiftCents;
+    /// Double stops: absolute target of the second note (Note::secondCents). The two notes of a
+    /// double stop move independently: `targetCents` moves only the main note (Note::centerCents),
+    /// this only the second. Unset = the second note keeps its pitch (see correctDoubleStops).
+    std::optional<double> secondTargetCents;
     bool bypass = false;                   ///< Leave this note exactly as played.
 };
 
@@ -69,12 +81,20 @@ struct ResolvedNote {
     double driftCorrection = 0.0;
     double formantShiftCents = 0.0;
     bool corrected = false;        ///< False when bypassed, not correctable, or within tolerance.
+    /// Double stop moved note by note (the analysis note is a double stop with a target for
+    /// either note). centerShiftCents is then the main note's shift.
+    bool doubleStop = false;
+    double secondTargetCents = std::numeric_limits<double>::quiet_NaN(); ///< NaN unless doubleStop.
+    double secondShiftCents = 0.0; ///< Applied shift of the second note.
 };
 
 /// Time-varying correction derived from an Analysis and a PitchEdit, one value per analysis frame.
 struct CorrectionCurve {
     std::vector<float> shiftCents;   ///< Pitch shift to apply (0 = untouched).
     std::vector<float> formantCents; ///< Formant shift relative to the source (0 = formants preserved).
+    /// Shifts of the two notes of double stops moved note by note (main note / second note), per
+    /// frame; 0 elsewhere. shiftCents is 0 inside such notes. Empty when there are none.
+    std::vector<float> doubleStopMainCents, doubleStopSecondCents;
     std::vector<ResolvedNote> notes; ///< Parallel to analysis.notes.
     std::vector<KeyContext> keys;    ///< Keys the targets were placed in (given or estimated).
     bool keysEstimated = false;
@@ -94,5 +114,8 @@ CorrectionCurve buildCorrectionCurve(const Analysis& analysis, const PitchEdit& 
 /// Corrected pitch per frame in cents (NaN where unvoiced), for drawing in the pitch editor.
 std::vector<float> correctedPitchCurve(const Analysis& analysis, const CorrectionCurve& curve);
 std::vector<float> correctedPitchCurve(const Analysis& analysis, const PitchEdit& edit);
+
+/// Corrected pitch of double stops' second notes per frame (NaN elsewhere), for drawing.
+std::vector<float> correctedSecondPitchCurve(const Analysis& analysis, const CorrectionCurve& curve);
 
 }  // namespace pitchcore

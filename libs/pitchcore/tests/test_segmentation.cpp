@@ -1,5 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
 #include "TestSignals.h"
 
 using namespace pitchcore;
@@ -83,6 +87,30 @@ TEST_CASE("Wide slow vibrato does not split a note; drift stays one note", "[seg
     REQUIRE(a.notes.size() == 2);
     REQUIRE(a.notes[0].vibratoDepthCents > 35.0);
     REQUIRE(std::abs(a.notes[1].driftCents - 35.0) < 8.0);
+}
+
+TEST_CASE("Vibrato that swings the level steeply does not split a note", "[segmentation]") {
+    // Body resonances can turn vibrato into a deep, quick level dip once per cycle, which looks
+    // like a bow change frame by frame (it used to split this note into ten). Built by hand so it
+    // is the same on every platform: harmonic tone, 6 Hz vibrato of +-25 c, a 10 dB dip at the top
+    // of each vibrato cycle.
+    const double sr = 48000.0, f0 = 440.0 * std::exp2((7260.0 - 6900.0) / 1200.0), twoPi = 6.283185307179586;
+    const SampleIndex n = static_cast<SampleIndex>(1.6 * sr);
+    std::vector<float> x(static_cast<size_t>(n), 0.0f);
+    double phase = 0.0;
+    for (SampleIndex i = 0; i < n; ++i) {
+        const double t = static_cast<double>(i) / sr;
+        phase += twoPi * f0 * std::exp2(25.0 * std::sin(twoPi * 6.0 * t) / 1200.0) / sr;
+        const double cycle = std::fmod(t * 6.0 + 0.75, 1.0) - 0.5;  // 0 at the top of the vibrato
+        const double db = -10.0 * std::exp(-0.5 * std::pow(cycle / 6.0 / 0.018, 2.0));
+        const double env = std::min({1.0, t / 0.05, (1.6 - t) / 0.05});
+        double y = 0.0;
+        for (int h = 1; h <= 12; ++h) y += std::sin(h * phase) / h;
+        x[static_cast<size_t>(i)] = static_cast<float>(0.2 * env * std::pow(10.0, db / 20.0) * y);
+    }
+    const auto a = analyzeMono(x.data(), n, sr);
+    REQUIRE(a.notes.size() == 1);
+    REQUIRE(a.notes[0].vibratoDepthCents > 15.0);
 }
 
 TEST_CASE("Repeated notes: rests and bow changes separate them", "[segmentation]") {

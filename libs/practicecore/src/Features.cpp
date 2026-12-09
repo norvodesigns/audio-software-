@@ -37,6 +37,7 @@ Features computeFeatures(const float* x, SampleIndex n, double sr, const pitchco
     f.gate.assign(static_cast<size_t>(T), 0.0f);
     f.onset.assign(static_cast<size_t>(T), 0.0f);
     f.f0Cents.assign(static_cast<size_t>(T), std::numeric_limits<float>::quiet_NaN());
+    f.secondCents.assign(static_cast<size_t>(T), std::numeric_limits<float>::quiet_NaN());
     f.voiced.assign(static_cast<size_t>(T), 0.0f);
 
     // ---- STFTs: long window for salience, short window for flux ----
@@ -142,6 +143,7 @@ Features computeFeatures(const float* x, SampleIndex n, double sr, const pitchco
             if (j < 0 || j >= static_cast<long>(pa.frames.size())) continue;
             f.voiced[static_cast<size_t>(t)] = pa.frames[static_cast<size_t>(j)].voicedProb;
             f.f0Cents[static_cast<size_t>(t)] = pa.frameCents(static_cast<size_t>(j));
+            if (pa.secondCents.size() == pa.frames.size()) f.secondCents[static_cast<size_t>(t)] = pa.secondCents[static_cast<size_t>(j)];
         }
     }
 

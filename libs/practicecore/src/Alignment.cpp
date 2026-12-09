@@ -141,9 +141,9 @@ float matchAt(const Template& t, const Features& f, int frame, const AlignOption
     const float sigma = static_cast<float>(o.f0SigmaSemitones);
     const float a = hasF0 ? static_cast<float>(o.f0Weight) * v : 0.0f;
     auto f0Match = [&](float d) { return std::exp(-0.5f * (d / sigma) * (d / sigma)); };
-    float m = ms;
-    if (hasF0) {
-        const float semis = c / 100.0f;
+    // Distance (semitones) from a tracked pitch to the nearest note of the template.
+    auto distance = [&](float cents) {
+        const float semis = cents / 100.0f;
         float d = 99.0f;
         for (int p : t.attacked) {
             const float dd = std::abs(semis - static_cast<float>(p));
@@ -153,8 +153,14 @@ float matchAt(const Template& t, const Features& f, int frame, const AlignOption
             const float dd = std::abs(semis - static_cast<float>(p));
             d = std::min(d, dd + 0.3f);
         }
-        m = a * f0Match(d) + (1.0f - a) * ms;
-    }
+        return d;
+    };
+    // A double stop only supports the template if the template has both of its notes (so open-string
+    // tuning fifths do not match a single written note).
+    const float c2 = hasF0 && !f.secondCents.empty() ? f.secondCents[static_cast<size_t>(frame)] : NAN;
+    const float second = c2 == c2 ? f0Match(distance(c2)) : 1.0f;
+    float m = ms;
+    if (hasF0) m = a * f0Match(distance(c)) * second + (1.0f - a) * ms;
     if (t.broken) {
         // A broken chord sounds one or two of its notes at a time: score the best single note.
         float best = 0.0f;
@@ -163,7 +169,7 @@ float matchAt(const Template& t, const Features& f, int frame, const AlignOption
             float mi = sp;
             if (hasF0) {
                 const float dd = std::abs(c / 100.0f - static_cast<float>(t.attacked[i]));
-                mi = a * f0Match(std::min(dd, std::abs(dd - 12.0f) + 0.35f)) + (1.0f - a) * sp;
+                mi = a * f0Match(std::min(dd, std::abs(dd - 12.0f) + 0.35f)) * second + (1.0f - a) * sp;
             }
             best = std::max(best, mi);
         }
