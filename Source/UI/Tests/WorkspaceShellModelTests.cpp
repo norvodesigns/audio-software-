@@ -1025,8 +1025,8 @@ TEST_CASE ("Pitch: each string of a double stop is judged, moved and reset on it
 
     // The main string has its musical target; the other belongs a pure major sixth from it, so
     // as played (a tempered sixth) one of the two strings reads about 16 cents off.
-    const auto& main = notes[1];
-    const auto& other = notes[2];
+    const auto main = notes[1]; // copies, since notes is reassigned below
+    const auto other = notes[2];
     CHECK (std::abs (other.targetCents - main.targetCents) == Approx (884.36).margin (0.01));
     CHECK (std::abs (main.deviationCents) < 6.0);
     CHECK (std::abs (other.deviationCents) == Approx (15.6).margin (6.0));
@@ -1219,7 +1219,7 @@ TEST_CASE ("Pitch: the comp's notes against their targets, corrected one undo st
         CHECK (notes[i].correctedCents == Approx (notes[i].playedCents));
     }
 
-    const auto& sharp = notes[3];
+    const auto sharp = notes[3];
     CHECK (sharp.deviationCents == Approx (30.0).margin (5.0));
     CHECK (sharp.intonation == ui::Intonation::clearlyOut);
     CHECK (notes[1].intonation == ui::Intonation::inTune);
