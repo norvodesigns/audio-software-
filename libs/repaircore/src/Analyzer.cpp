@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <numeric>
 
 #include "Common.h"
@@ -22,6 +23,7 @@ struct FrameFeatures {
     std::array<double, kNumBands> residualDb{};  // non-tonal energy per band
     double tonalDb = -200.0;                     // energy in spectral peaks (the music)
     double totalDb = -200.0;
+    double mainF0 = 0.0;                         // first note found here, 0 where none was
 };
 
 /// Per-bin histogram of levels, for percentiles over a whole take in little memory.
@@ -216,6 +218,7 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
         // found the residual is measured between their harmonics only.
         const bool music = findMusic(power.data(), opened, grid, peakBins, harmonicBins, &f0s);
         if (music) markHarmonicBands(f0s, grid, partialMask);
+        if (music && !f0s.empty()) f.mainF0 = f0s.front();
         for (int b = 0; b < kNumBands; ++b) {
             double s = 0.0, kept = 0.0;
             int all = 0;
@@ -273,7 +276,20 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
 
     const int medianRadius = std::max(4, static_cast<int>(1.5 * sampleRate / grid.hop));
     std::array<std::vector<double>, kNumBands> bg;
-    std::array<double, kNumBands> bowNoiseOffset{};
+    // Note changes: the bow noise of an attack and the spectrum smeared across two notes in one
+    // window both lift the residual for a moment, so frames near a change of the main note (or
+    // to or from silence) are judged against what changes usually bring in this recording.
+    std::vector<char> nearChange(static_cast<size_t>(frames), 0);
+    for (SampleIndex t = 1; t < frames; ++t) {
+        const double before = features[static_cast<size_t>(t - 1)].mainF0, now = features[static_cast<size_t>(t)].mainF0;
+        const bool same = (before <= 0.0 && now <= 0.0) || (before > 0.0 && now > 0.0 && std::abs(std::log2(before / now)) < 0.03);
+        if (!same)
+            for (SampleIndex j = std::max<SampleIndex>(0, t - 2); j <= std::min(frames - 1, t + 1); ++j) nearChange[static_cast<size_t>(j)] = 1;
+    }
+
+    // How loud the residual usually is relative to the music while playing loudly (bow noise):
+    // the upper quartile where the notes hold, and nearly the highest that note changes bring.
+    std::array<double, kNumBands> bowNoiseOffset{}, changeNoiseOffset{};
     {
         std::vector<double> tonalLevels(static_cast<size_t>(frames));
         for (SampleIndex t = 0; t < frames; ++t) tonalLevels[static_cast<size_t>(t)] = features[static_cast<size_t>(t)].tonalDb;
@@ -286,14 +302,36 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
             // rumble) doesn't become its own background.
             bg[static_cast<size_t>(b)] = b == kRumble ? runningPercentile(v, 3 * medianRadius, 8, 0.2)
                                                       : runningPercentile(v, medianRadius, 4, 0.5);
-            // How loud the residual usually is relative to the music while playing loudly (bow noise).
-            std::vector<double> ratios;
+            std::vector<double> steady, changing;
             for (SampleIndex t = 0; t < frames; ++t)
                 if (tonalLevels[static_cast<size_t>(t)] >= loudTonal - 6.0)
-                    ratios.push_back(v[static_cast<size_t>(t)] - tonalLevels[static_cast<size_t>(t)]);
-            bowNoiseOffset[static_cast<size_t>(b)] = ratios.empty() ? -200.0 : percentile(ratios, 0.75);
+                    (nearChange[static_cast<size_t>(t)] ? changing : steady).push_back(v[static_cast<size_t>(t)] - tonalLevels[static_cast<size_t>(t)]);
+            if (steady.empty()) steady = changing;
+            bowNoiseOffset[static_cast<size_t>(b)] = steady.empty() ? -200.0 : percentile(steady, 0.75);
+            changeNoiseOffset[static_cast<size_t>(b)] = changing.empty() ? bowNoiseOffset[static_cast<size_t>(b)]
+                                                                         : std::max(bowNoiseOffset[static_cast<size_t>(b)], percentile(changing, 0.9));
         }
     }
+
+    // A noise that lifts most bands far above their background at once (a cough, a knock) is
+    // not taken for bow noise, even at a note change.
+    std::vector<char> broadband(static_cast<size_t>(frames), 0);
+    for (SampleIndex t = 0; t < frames; ++t) {
+        int lifted = 0;
+        for (int b = kLow; b < kNumBands; ++b)
+            if (edge[static_cast<size_t>(b + 1)] > edge[static_cast<size_t>(b)] &&
+                features[static_cast<size_t>(t)].residualDb[static_cast<size_t>(b)] - bg[static_cast<size_t>(b)][static_cast<size_t>(t)] >= 9.0)
+                ++lifted;
+        broadband[static_cast<size_t>(t)] = lifted >= 3;
+    }
+    // Whether frames near note changes get their allowance: while finding where noises are. Once
+    // found, a noise's extent and shape are measured against steady playing.
+    bool changeAllowance = true;
+    auto bowNoiseAt = [&](SampleIndex t, int b) {
+        const auto i = static_cast<size_t>(t);
+        return changeAllowance && nearChange[i] && !broadband[i] ? changeNoiseOffset[static_cast<size_t>(b)]
+                                                                 : bowNoiseOffset[static_cast<size_t>(b)];
+    };
     std::vector<double> totalLevels(static_cast<size_t>(frames));
     for (SampleIndex t = 0; t < frames; ++t) totalLevels[static_cast<size_t>(t)] = features[static_cast<size_t>(t)].totalDb;
     const auto totalBg = runningPercentile(totalLevels, medianRadius, 4, 0.5);
@@ -301,7 +339,7 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
     auto excess = [&](SampleIndex t, int b) {
         const auto& f = features[static_cast<size_t>(t)];
         const double expected = dbSum(bg[static_cast<size_t>(b)][static_cast<size_t>(t)],
-                                      f.tonalDb + bowNoiseOffset[static_cast<size_t>(b)]);
+                                      f.tonalDb + bowNoiseAt(t, b));
         return f.residualDb[static_cast<size_t>(b)] - expected;
     };
 
@@ -309,7 +347,7 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
     auto added = [&](SampleIndex t, int b) {
         const auto& f = features[static_cast<size_t>(t)];
         const double expected = dbSum(bg[static_cast<size_t>(b)][static_cast<size_t>(t)],
-                                      f.tonalDb + bowNoiseOffset[static_cast<size_t>(b)]);
+                                      f.tonalDb + bowNoiseAt(t, b));
         return std::max(0.0, fromDb(f.residualDb[static_cast<size_t>(b)]) - fromDb(expected));
     };
     auto anyExcess = [&](SampleIndex t, double db) {
@@ -338,6 +376,7 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
         }
         if (runStart >= 0) runs.emplace_back(runStart, lastActive);
 
+        changeAllowance = false;
         struct Widened { SampleIndex first, last, core; };
         std::vector<Widened> widened;
         for (auto [r0, r1] : runs) {
@@ -394,6 +433,7 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
             }
             segments.push_back(seg);
         }
+        changeAllowance = true;
     }
     checkProgress(progress, 0.7);
 

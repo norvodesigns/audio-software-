@@ -189,3 +189,74 @@ TEST_CASE("Noises under the playing are named for what they are", "[analysis][de
     }
     CHECK(a.events.size() <= planted.size() + 1);
 }
+
+namespace {
+/// Fast legato playing as a room records it: the note before rings on under each new one, so
+/// windows across a change hold two notes, and every fifth note or so starts with a hard,
+/// scratchy accent.
+std::vector<float> fastLegato(double sr, double seconds, unsigned seed) {
+    tools::Rng rng(seed);
+    const auto n = static_cast<size_t>(seconds * sr);
+    std::vector<float> out(n, 0.0f);
+    const double scale[] = {293.66, 329.63, 369.99, 392.0, 440.0, 493.88, 554.37, 587.33, 659.26, 739.99};
+    const double ring = 0.4;
+    double t = 0.3;
+    while (t < seconds - 0.5) {
+        const double dur = 0.11 + 0.12 * rng.uniform();
+        const double f0 = scale[static_cast<int>(rng.uniform() * 10)];
+        const double scratch = rng.uniform() < 0.2 ? 1.0 : 0.02;
+        double phase = 0;
+        const auto s0 = static_cast<size_t>(t * sr), s1 = std::min(n, static_cast<size_t>((t + dur + ring) * sr));
+        for (size_t i = s0; i < s1; ++i) {
+            const double lt = (i - s0) / sr;
+            const double env = std::min(1.0, lt / 0.015) * (lt < dur ? 1.0 : std::exp(-(lt - dur) / (ring / 4)));
+            const double f = f0 * std::pow(2.0, 15.0 * std::sin(2 * kPi * 5.5 * lt) / 1200.0);
+            phase += f / sr;
+            double x = 0;
+            for (int h = 1; h <= 14 && h * f < 0.45 * sr; ++h) x += std::sin(2 * kPi * h * phase) / std::pow(h, 1.1);
+            x += 0.01 * rng.gauss();                                          // bow noise
+            if (lt < 0.06) x += scratch * std::exp(-lt / 0.015) * rng.gauss();  // the attack
+            out[i] += static_cast<float>(0.08 * env * x);
+        }
+        t += dur;
+    }
+    tools::Rng nrng(seed + 1);
+    const auto room = tools::roomNoise(sr, n, nrng);
+    for (size_t i = 0; i < n; ++i) out[i] += static_cast<float>(0.0005 * room[i]);
+    return out;
+}
+}  // namespace
+
+TEST_CASE("Accents in fast legato playing aren't noises, and a cough among them is still found", "[analysis][detect]") {
+    // Real recordings of fast passages showed several "noises" a minute that were the playing
+    // itself: hard attacks, and windows holding two notes at a change. Each change is judged
+    // against what changes usually bring in the recording, unless a noise lifts most bands at once.
+    for (unsigned seed : {92u, 94u}) {
+        auto music = fastLegato(sr, 30.0, seed);
+        {
+            const auto a = analyse(music.data(), static_cast<SampleIndex>(music.size()), sr);
+            for (const auto& e : a.events) UNSCOPED_INFO("seed " << seed << ": found " << toString(e.kind) << " at " << e.range.start / sr << " s");
+            CHECK(a.events.size() <= 2);
+        }
+
+        tools::Rng rng(seed + 2);
+        const auto cough = tools::cough(sr, rng);
+        const double times[] = {9.0, 21.0};
+        for (double at : times) {
+            const auto s = static_cast<size_t>(at * sr);
+            const double local = rmsDb(music, s - static_cast<size_t>(sr), s + cough.size() + static_cast<size_t>(sr));
+            tools::addScaled(music, static_cast<SampleIndex>(s), cough, std::pow(10.0, (local - 10.0) / 20.0));
+        }
+        const auto a = analyse(music.data(), static_cast<SampleIndex>(music.size()), sr);
+        for (const auto& e : a.events) UNSCOPED_INFO("seed " << seed << " with coughs: found " << toString(e.kind) << " at " << e.range.start / sr << " s");
+        for (double at : times) {
+            const SampleRange truth{static_cast<SampleIndex>(at * sr), static_cast<SampleIndex>(at * sr) + static_cast<SampleIndex>(cough.size())};
+            const DetectedEvent* hit = nullptr;
+            for (const auto& e : a.events)
+                if (e.range.overlaps(truth)) hit = &e;
+            INFO("seed " << seed << ", cough at " << at << " s: " << (hit ? toString(hit->kind) : "missed"));
+            CHECK(hit != nullptr);
+        }
+        CHECK(a.events.size() <= 4);
+    }
+}
