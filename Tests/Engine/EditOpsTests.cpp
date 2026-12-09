@@ -167,6 +167,48 @@ TEST_CASE ("Comping a range from a take overlays it with crossfades and keeps th
     CHECK (c[0].length == 50000);
 }
 
+TEST_CASE ("A new take fills only the empty parts of the comp, crossfading into what is there", "[edit][takes]")
+{
+    EditFixture f;
+    f.clip (f.take1, 10000, 0, 30000, 0, 1); // comp holds take 1 over [10000, 40000)
+    f.clip (f.take1, 10000, 0, 30000, 1, 1);
+    const auto t2 = f.clip (f.take2, 0, 0, 60000, 2, 2);
+
+    auto created = f.ops.fillCompGaps (f.track, f.get (t2), 1000);
+    REQUIRE (created.size() == 2);
+    auto c = f.comp();
+    REQUIRE (c.size() == 3);
+
+    // Before take 1: take 2 from the start, running 500 samples into take 1 and fading out over it.
+    CHECK (c[0].source == f.take2);
+    CHECK (c[0].start == 0);
+    CHECK (c[0].offset == 0);
+    CHECK (c[0].length == 10500);
+    CHECK (c[0].fadeIn == 0);
+    CHECK (c[0].fadeOut == 1000);
+    CHECK (c[0].take == 2);
+
+    // Take 1 is left as it was.
+    CHECK (c[1].source == f.take1);
+    CHECK (c[1].start == 10000);
+    CHECK (c[1].length == 30000);
+
+    // After take 1: take 2 fades in over the end of take 1 and runs to its own end.
+    CHECK (c[2].source == f.take2);
+    CHECK (c[2].start == 39500);
+    CHECK (c[2].offset == 39500);
+    CHECK (c[2].end() == 60000);
+    CHECK (c[2].fadeIn == 1000);
+    CHECK (c[2].fadeOut == 0);
+
+    // Nothing left to fill: nothing changes.
+    CHECK (f.ops.fillCompGaps (f.track, f.get (t2), 1000).isEmpty());
+    CHECK (f.comp().size() == 3);
+
+    // A take on the comp lane itself is not a take to fill from.
+    CHECK (f.ops.fillCompGaps (f.track, c[1], 1000).isEmpty());
+}
+
 TEST_CASE ("Source-destination edits: overwrite, insert and 4-point replace", "[edit][takes]")
 {
     EditFixture f;

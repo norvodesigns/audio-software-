@@ -79,9 +79,11 @@ public:
     /** Saves the session if needed, then starts recording on armed tracks. */
     juce::Result startRecording();
 
-    /** Imports files as clips starting at `position`, each file on its own new track unless
-        `track` is given (then files go one after another on that track). Runs in the background;
-        `done` is called on the message thread. */
+    /** Imports files as takes, the way a recording pass arrives: each file gets the next take
+        number and goes on the lowest free take lane of `track` (the first track if 0, a new
+        track if the session has none), starting at `position`. The comp lane takes the new
+        take wherever it is empty, so the first take imported is heard. One undo step. Runs in
+        the background; `done` is called on the message thread. */
     void importFiles (const juce::Array<juce::File>& files, Uid track, SampleTime position,
                       std::function<void (juce::Result)> done = {});
 
