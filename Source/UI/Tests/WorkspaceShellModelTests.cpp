@@ -567,6 +567,56 @@ TEST_CASE ("Export renders the session with the chosen format", "[ui][adapter]")
     CHECK (reader->lengthInSamples == Approx (44100).margin (64));
 }
 
+TEST_CASE ("The header counts imported audio as well as recorded takes", "[ui][adapter]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    REQUIRE (f.workspace->newSession (f.folder, "Imported", 48000.0).wasOk());
+    f.workspace->dispatchPendingMessages();
+    CHECK (m.getSessionSubtitle() == "No takes yet");
+
+    // Two files from elsewhere, imported through the File menu's path
+    juce::Array<juce::File> files;
+    for (auto name : { "Take A.wav", "Take B.wav" })
+    {
+        const auto file = f.folder.getChildFile ("elsewhere").getChildFile (name);
+        REQUIRE (file.getParentDirectory().createDirectory().wasOk());
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+        auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}
+                                                       .withSampleRate (48000.0).withNumChannels (1).withBitsPerSample (24));
+        REQUIRE (writer != nullptr);
+        juce::AudioBuffer<float> buffer (1, 24000);
+        for (int i = 0; i < buffer.getNumSamples(); ++i)
+            buffer.setSample (0, i, 0.3f * std::sin ((float) i * 0.03f));
+        REQUIRE (writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples()));
+        files.add (file);
+    }
+
+    bool finished = false;
+    juce::Result result = juce::Result::ok();
+    m.importAudio (files, [&] (juce::Result r) { result = r; finished = true; });
+
+    for (int i = 0; i < 2000 && ! finished; ++i)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+
+    REQUIRE (finished);
+    REQUIRE (result.wasOk());
+    CHECK (m.getImportedFileCount() == 2);
+    CHECK (m.getSessionSubtitle().startsWith ("2 imported files"));
+
+    // A recorded take as well
+    f.addTake (f.session().getTracks().front().uid, 2.0, 1.0);
+    CHECK (m.getSessionSubtitle().startsWith (juce::String ("1 take") + juce::String (juce::CharPointer_UTF8 (" \xc2\xb7 ")) + "2 imported files"));
+
+    // Deleting an imported file's clip stops counting it.
+    juce::Array<Uid> clips;
+    for (const auto& c : f.session().getClips (f.session().getTracks().back().uid))
+        clips.add (c.uid);
+    f.ops().deleteClips (clips);
+    CHECK (m.getImportedFileCount() == 1);
+}
+
 //==============================================================================
 // Comp workspace
 

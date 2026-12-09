@@ -5,6 +5,8 @@
 
 #include <juce_audio_utils/juce_audio_utils.h>
 
+#include <set>
+
 namespace fermata::ui
 {
 
@@ -387,13 +389,38 @@ juce::String WorkspaceShellModel::getSessionTitle() const
 juce::String WorkspaceShellModel::getSessionSubtitle() const
 {
     const auto takes = session().getLastTakeNumber();
-    auto text = takes == 0 ? juce::String ("No takes yet")
-                           : (takes == 1 ? juce::String ("1 take") : juce::String (takes) + " takes");
+    const auto imported = getImportedFileCount();
+    const auto importedText = juce::String (imported) + (imported == 1 ? " imported file" : " imported files");
+    juce::String text;
+
+    if (takes > 0)
+        text = takes == 1 ? juce::String ("1 take") : juce::String (takes) + " takes";
+
+    if (imported > 0)
+        text = text.isEmpty() ? importedText : text + dot + importedText;
+
+    if (text.isEmpty())
+        text = "No takes yet";
 
     if (workspace.sessionHasFile() && hasUnsavedChanges())
         text << dot << "Edited";
 
     return text;
+}
+
+int WorkspaceShellModel::getImportedFileCount() const
+{
+    std::set<Uid> played;
+    for (const auto& t : tracks())
+        for (const auto& c : session().getClips (t.uid))
+            played.insert (c.source);
+
+    int count = 0;
+    for (const auto& s : session().getSources())
+        if (s.origin == "imported" && s.take <= 0 && played.count (s.uid) > 0)
+            ++count;
+
+    return count;
 }
 
 juce::String WorkspaceShellModel::getDeviceName() const

@@ -91,6 +91,7 @@ public:
     // Header
     juce::String getSessionTitle() const override;
     juce::String getSessionSubtitle() const override;
+    int getImportedFileCount() const override;
     juce::String getDeviceName() const override;
     juce::String getDeviceDetail() const override;
     bool isDeviceHealthy() const override;

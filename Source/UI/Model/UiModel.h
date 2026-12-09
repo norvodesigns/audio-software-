@@ -168,6 +168,8 @@ public:
     virtual juce::Result saveSession() { return juce::Result::ok(); }
     virtual juce::Result saveSessionAs (const juce::File&) { return juce::Result::ok(); }
     virtual void importAudio (const juce::Array<juce::File>&, std::function<void (juce::Result)> /*done*/) {}
+    /** Imported audio files the session plays (recorded takes aside). */
+    virtual int getImportedFileCount() const { return 0; }
 
     // Undo history
     virtual bool canUndo() const { return false; }
