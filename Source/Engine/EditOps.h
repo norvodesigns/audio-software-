@@ -120,6 +120,12 @@ public:
     juce::Array<Uid> promoteTake (int take, SampleTime start, SampleTime end, SampleTime xfadeLength,
                                   const juce::Array<Uid>& tracks = {}, FadeCurve curve = FadeCurve::equalPower);
 
+    /** Puts `takeClip` (a clip on a take lane of `track`) onto the comp lane wherever the comp
+        lane has nothing within the clip's time range, crossfading by `xfadeLength` into comp
+        material at the joins. What the comp already holds is left alone. Returns the new comp clips. */
+    juce::Array<Uid> fillCompGaps (Uid track, const ClipData& takeClip, SampleTime xfadeLength,
+                                   FadeCurve curve = FadeCurve::equalPower);
+
     void setSourceDestPoints (const SourceDestPoints& points);
 
     /** Performs a 3- or 4-point edit from the session's SourceDestPoints. */
