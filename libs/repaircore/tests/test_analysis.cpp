@@ -147,3 +147,45 @@ TEST_CASE("Notes that start after a rest aren't clicks", "[analysis][detect]") {
             CHECK(clicks == 0);
         }
 }
+
+TEST_CASE("Noises under the playing are named for what they are", "[analysis][detect]") {
+    // Continuous playing (no rests), with each noise at a level like the ones it has in real
+    // recordings relative to the playing around it. Under music, a cough barely lifts the
+    // total level and a rumble shares its band with the music's own low end, so they are named
+    // by what they add; a click the waveform model misses still shows as a short broadband
+    // burst; a creak that crackles on is a creak, not a click.
+    auto music = violinPhrase(sr, 24.0, 77, 1000, 0.0);
+    tools::Rng nrng(78);
+    const auto room = tools::roomNoise(sr, music.size(), nrng);
+    for (size_t i = 0; i < music.size(); ++i) music[i] += static_cast<float>(0.0005 * room[i]);
+
+    struct Planted { EventKind kind; double at; std::vector<float> sound; double relDb; };
+    tools::Rng rng(79);
+    std::vector<Planted> planted = {
+        {EventKind::cough, 3.0, tools::cough(sr, rng), -8.0},
+        {EventKind::rumble, 6.0, tools::rumble(sr, 1.6, rng), -14.0},
+        {EventKind::pageTurn, 10.0, tools::pageTurn(sr, 0.8, rng), -18.0},
+        {EventKind::cough, 13.5, tools::cough(sr, rng), -10.0},
+        {EventKind::rumble, 16.5, tools::rumble(sr, 1.2, rng), -16.0},
+        {EventKind::cough, 20.5, tools::cough(sr, rng), -6.0},
+    };
+    for (const auto& p : planted) {
+        const auto at = static_cast<size_t>(p.at * sr);
+        const double local = rmsDb(music, at - static_cast<size_t>(sr), at + p.sound.size() + static_cast<size_t>(sr));
+        tools::addScaled(music, static_cast<SampleIndex>(at), p.sound, std::pow(10.0, (local + p.relDb) / 20.0));
+    }
+
+    const auto a = analyse(music.data(), static_cast<SampleIndex>(music.size()), sr);
+    for (const auto& e : a.events)
+        UNSCOPED_INFO("found " << toString(e.kind) << " " << e.range.start / sr << "-" << e.range.end / sr << " s, " << e.levelDb << " dB");
+    for (const auto& p : planted) {
+        const SampleRange truth{static_cast<SampleIndex>(p.at * sr), static_cast<SampleIndex>(p.at * sr) + static_cast<SampleIndex>(p.sound.size())};
+        const DetectedEvent* hit = nullptr;
+        for (const auto& e : a.events)
+            if (e.range.overlaps(truth)) hit = &e;
+        INFO(toString(p.kind) << " at " << p.at << " s: " << (hit ? toString(hit->kind) : "missed"));
+        REQUIRE(hit != nullptr);
+        CHECK(hit->kind == p.kind);
+    }
+    CHECK(a.events.size() <= planted.size() + 1);
+}

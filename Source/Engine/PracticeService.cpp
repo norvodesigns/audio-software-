@@ -11,7 +11,7 @@ namespace
 
     bool writeAtomically (const juce::File& file, const std::string& text)
     {
-        if (! file.getParentDirectory().createDirectory())
+        if (! ensureDirectory (file.getParentDirectory()))
             return false;
         juce::TemporaryFile temp (file);
         return temp.getFile().replaceWithData (text.data(), text.size()) && temp.overwriteTargetFileWithTemporary();
