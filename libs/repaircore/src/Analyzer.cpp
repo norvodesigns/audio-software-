@@ -21,6 +21,7 @@ constexpr std::array<double, kNumBands + 1> kBandEdgesHz{30.0, 150.0, 600.0, 200
 
 struct FrameFeatures {
     std::array<double, kNumBands> residualDb{};  // non-tonal energy per band
+    std::array<double, kNumBands> tonalBandDb{}; // energy in the notes' clear partials, per band
     double tonalDb = -200.0;                     // energy in spectral peaks (the music)
     double totalDb = -200.0;
     double mainF0 = 0.0;                         // first note found here, 0 where none was
@@ -92,6 +93,7 @@ struct Segment {
     SampleIndex peakFrame = 0;   // where the noise is loudest (power added above 150 Hz)
     SampleIndex loudFrames = 0;  // frames within 6 dB of that peak
     SampleIndex firstLoud = 0, lastLoud = 0;
+    SampleIndex broadbandFrames = 0;  // frames lifting most bands far above their background
 };
 
 }  // namespace
@@ -235,6 +237,13 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
                 s *= static_cast<double>(all) / kept;
             }
             f.residualDb[static_cast<size_t>(b)] = toDb(s);
+            // The notes' clear partials in the band. Fainter peaks on the series don't count: a
+            // loud noise's own random peaks line up with some of them and would hide it.
+            double partials = 0.0;
+            if (music)
+                for (int k = edge[static_cast<size_t>(b)]; k < edge[static_cast<size_t>(b + 1)]; ++k)
+                    if (harmonicBins[static_cast<size_t>(k)] == 2) partials += power[static_cast<size_t>(k)] - opened[static_cast<size_t>(k)];
+            f.tonalBandDb[static_cast<size_t>(b)] = toDb(partials);
         }
         prevMusic = music;
         if (music) prevMask = partialMask;
@@ -289,12 +298,15 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
 
     // How loud the residual usually is relative to the music while playing loudly (bow noise):
     // the upper quartile where the notes hold, and nearly the highest that note changes bring.
-    std::array<double, kNumBands> bowNoiseOffset{}, changeNoiseOffset{};
+    // Bright playing (high notes, fast passages) fills the upper bands with more of it than the
+    // music's total level says, so it is also judged against the music in the band itself: at
+    // least the lower quartile of how it relates there (above the rumble band, where a noise's
+    // own low peaks would count as music).
+    std::array<double, kNumBands> bowNoiseOffset{}, changeNoiseOffset{}, bandNoiseOffset{}, bandChangeOffset{};
+    std::vector<double> tonalLevels(static_cast<size_t>(frames));
+    for (SampleIndex t = 0; t < frames; ++t) tonalLevels[static_cast<size_t>(t)] = features[static_cast<size_t>(t)].tonalDb;
+    const double loudTonal = [&] { std::vector<double> sorted = tonalLevels; return percentile(sorted, 0.75); }();
     {
-        std::vector<double> tonalLevels(static_cast<size_t>(frames));
-        for (SampleIndex t = 0; t < frames; ++t) tonalLevels[static_cast<size_t>(t)] = features[static_cast<size_t>(t)].tonalDb;
-        std::vector<double> sorted = tonalLevels;
-        const double loudTonal = percentile(sorted, 0.75);
         for (int b = 0; b < kNumBands; ++b) {
             std::vector<double> v(static_cast<size_t>(frames));
             for (SampleIndex t = 0; t < frames; ++t) v[static_cast<size_t>(t)] = features[static_cast<size_t>(t)].residualDb[static_cast<size_t>(b)];
@@ -302,14 +314,37 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
             // rumble) doesn't become its own background.
             bg[static_cast<size_t>(b)] = b == kRumble ? runningPercentile(v, 3 * medianRadius, 8, 0.2)
                                                       : runningPercentile(v, medianRadius, 4, 0.5);
-            std::vector<double> steady, changing;
+            // Nor may it fall below the quietest the band gets anywhere in the take outside
+            // digital silence: where the recording fades in or out to silence, the faintest hiss
+            // would stand out.
+            {
+                std::vector<double> sounding;
+                for (double level : v)
+                    if (level > -150.0) sounding.push_back(level);
+                if (!sounding.empty()) {
+                    const double quietest = percentile(sounding, 0.05);
+                    for (auto& level : bg[static_cast<size_t>(b)]) level = std::max(level, quietest);
+                }
+            }
+            std::vector<double> steady, changing, steadyBand, changingBand;
             for (SampleIndex t = 0; t < frames; ++t)
-                if (tonalLevels[static_cast<size_t>(t)] >= loudTonal - 6.0)
-                    (nearChange[static_cast<size_t>(t)] ? changing : steady).push_back(v[static_cast<size_t>(t)] - tonalLevels[static_cast<size_t>(t)]);
+                if (tonalLevels[static_cast<size_t>(t)] >= loudTonal - 6.0) {
+                    const auto i = static_cast<size_t>(t);
+                    (nearChange[i] ? changing : steady).push_back(v[i] - tonalLevels[i]);
+                    const double partials = features[i].tonalBandDb[static_cast<size_t>(b)];
+                    if (partials > -150.0) (nearChange[i] ? changingBand : steadyBand).push_back(v[i] - partials);
+                }
             if (steady.empty()) steady = changing;
+            if (steadyBand.empty()) steadyBand = changingBand;
+            // Too few frames with clear partials in the band to say how the residual relates to them.
+            const bool bandKnown = b != kRumble && steadyBand.size() >= 100;
             bowNoiseOffset[static_cast<size_t>(b)] = steady.empty() ? -200.0 : percentile(steady, 0.75);
             changeNoiseOffset[static_cast<size_t>(b)] = changing.empty() ? bowNoiseOffset[static_cast<size_t>(b)]
                                                                          : std::max(bowNoiseOffset[static_cast<size_t>(b)], percentile(changing, 0.9));
+            bandNoiseOffset[static_cast<size_t>(b)] = bandKnown ? percentile(steadyBand, 0.25) : -400.0;
+            bandChangeOffset[static_cast<size_t>(b)] = bandKnown && !changingBand.empty()
+                                                           ? std::max(bandNoiseOffset[static_cast<size_t>(b)], percentile(changingBand, 0.9))
+                                                           : bandNoiseOffset[static_cast<size_t>(b)];
         }
     }
 
@@ -327,28 +362,27 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
     // Whether frames near note changes get their allowance: while finding where noises are. Once
     // found, a noise's extent and shape are measured against steady playing.
     bool changeAllowance = true;
-    auto bowNoiseAt = [&](SampleIndex t, int b) {
+    // What playing alone would leave in band b at frame t (dB).
+    auto expectedAt = [&](SampleIndex t, int b) {
         const auto i = static_cast<size_t>(t);
-        return changeAllowance && nearChange[i] && !broadband[i] ? changeNoiseOffset[static_cast<size_t>(b)]
-                                                                 : bowNoiseOffset[static_cast<size_t>(b)];
+        const auto bi = static_cast<size_t>(b);
+        const auto& f = features[i];
+        const bool change = changeAllowance && nearChange[i] && !broadband[i];
+        const double fromTotal = dbSum(bg[bi][i], f.tonalDb + (change ? changeNoiseOffset[bi] : bowNoiseOffset[bi]));
+        const double fromBand = f.tonalBandDb[bi] + (change ? bandChangeOffset[bi] : bandNoiseOffset[bi]);
+        return std::max(fromTotal, fromBand);
     };
     std::vector<double> totalLevels(static_cast<size_t>(frames));
     for (SampleIndex t = 0; t < frames; ++t) totalLevels[static_cast<size_t>(t)] = features[static_cast<size_t>(t)].totalDb;
     const auto totalBg = runningPercentile(totalLevels, medianRadius, 4, 0.5);
 
     auto excess = [&](SampleIndex t, int b) {
-        const auto& f = features[static_cast<size_t>(t)];
-        const double expected = dbSum(bg[static_cast<size_t>(b)][static_cast<size_t>(t)],
-                                      f.tonalDb + bowNoiseAt(t, b));
-        return f.residualDb[static_cast<size_t>(b)] - expected;
+        return features[static_cast<size_t>(t)].residualDb[static_cast<size_t>(b)] - expectedAt(t, b);
     };
 
     // What the noise adds in each band (power), over what is expected here.
     auto added = [&](SampleIndex t, int b) {
-        const auto& f = features[static_cast<size_t>(t)];
-        const double expected = dbSum(bg[static_cast<size_t>(b)][static_cast<size_t>(t)],
-                                      f.tonalDb + bowNoiseAt(t, b));
-        return std::max(0.0, fromDb(f.residualDb[static_cast<size_t>(b)]) - fromDb(expected));
+        return std::max(0.0, fromDb(features[static_cast<size_t>(t)].residualDb[static_cast<size_t>(b)]) - fromDb(expectedAt(t, b)));
     };
     auto anyExcess = [&](SampleIndex t, double db) {
         for (int b = 0; b < kNumBands; ++b)
@@ -411,8 +445,10 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
                 seg.meanExcess[static_cast<size_t>(b)] /= std::max(1, n);
                 seg.addedDb[static_cast<size_t>(b)] = toDb(sum[static_cast<size_t>(b)] / std::max(1, n));
             }
-            for (SampleIndex t = a0; t <= a1; ++t)
+            for (SampleIndex t = a0; t <= a1; ++t) {
                 seg.peakTotalJump = std::max(seg.peakTotalJump, totalLevels[static_cast<size_t>(t)] - totalBg[static_cast<size_t>(t)]);
+                seg.broadbandFrames += broadband[static_cast<size_t>(t)] ? 1 : 0;
+            }
             {
                 std::vector<double> noisePower;
                 for (SampleIndex t = a0; t <= a1; ++t) {
@@ -484,6 +520,22 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
         }
         if (coreSeconds < window + 0.03 || (hasClick && awayFromClicks * hopSec < 0.035)) continue;
         const double dur = static_cast<double>(s.lastFrame - s.firstFrame + 1) * hopSec;
+        // A short burst across which the playing swells by 12 dB or more, to loud notes straight
+        // after (and with notes before it too), is the crunch of a loud chord or note starting:
+        // the bow biting into the strings. (One after a rest may still be a cough.)
+        if (dur <= 0.4) {
+            double before = 0.0, after = 0.0;
+            bool notesBefore = true, notesAfter = true;
+            for (SampleIndex j = 1; j <= 4; ++j) {
+                const auto& prev = features[static_cast<size_t>(std::max<SampleIndex>(0, s.firstFrame - j))];
+                const auto& next = features[static_cast<size_t>(std::min<SampleIndex>(frames - 1, s.lastFrame + j))];
+                before += prev.tonalDb / 4.0;
+                after += next.tonalDb / 4.0;
+                notesBefore = notesBefore && prev.mainF0 > 0.0;
+                notesAfter = notesAfter && next.mainF0 > 0.0;
+            }
+            if (notesBefore && notesAfter && after >= loudTonal - 6.0 && after - before >= 12.0) continue;
+        }
         const auto& p = s.peakExcess;
         const auto& A = s.addedDb;  // the noise's own spectrum, by band
         const double air = hasAir ? A[kAir] : -200.0;
@@ -499,7 +551,8 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
         // anywhere above (the music in the other bands makes what the noise adds there unsure).
         if (A[kRumble] >= loudest - 3.0
             && ((A[kMid] < A[kRumble] - 10.0 && A[kHigh] < A[kRumble] - 10.0) || p[kRumble] >= strongestAbove + 8.0)) {
-            if (settings.detectRumble && dur >= 0.3) toEvent(s, EventKind::rumble, 0.0, 200.0, p[kRumble]);
+            // A rumble that barely clears the threshold is the low end of the room or the music.
+            if (settings.detectRumble && dur >= 0.3 && p[kRumble] >= onDb + 6.0) toEvent(s, EventKind::rumble, 0.0, 200.0, p[kRumble]);
             continue;
         }
         // Page turn: a broadband rustle reaching well above 6 kHz, with about as much there as
@@ -517,7 +570,8 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
                 if (settings.detectClicks) toEvent(at, EventKind::click, 0.0, nyquist, strongest);
                 continue;
             }
-            if (settings.detectPageTurns && dur >= 0.08) toEvent(s, EventKind::pageTurn, 100.0, nyquist, strongest);
+            // Turning a page takes a while; a shorter rustle of highs is the bow's attack.
+            if (settings.detectPageTurns && dur >= 0.35) toEvent(s, EventKind::pageTurn, 100.0, nyquist, strongest);
             continue;
         }
         // Cough: a short burst in the voice's range (strongest from 600 Hz to 6 kHz, with some
@@ -525,7 +579,10 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
         // lifts the total level, so it is judged by what it adds.
         if (dur <= 0.6 && loudFor <= 0.15 && strongest >= onDb + 4.0 && air < loudest - 6.0
             && std::max(A[kMid], A[kHigh]) >= loudest - 3.0 && A[kLow] >= loudest - 12.0) {
-            if (settings.detectCoughs) toEvent(s, EventKind::cough, 100.0, 8000.0, strongest);
+            // A cough lifts most bands at once for a while. Short of that, the burst is the
+            // bow's own (an accent, a string crossing).
+            const double broadFor = static_cast<double>(s.broadbandFrames) * hopSec;
+            if (settings.detectCoughs && broadFor >= 0.05) toEvent(s, EventKind::cough, 100.0, 8000.0, strongest);
             continue;
         }
         // Breath: a soft hiss in the mids and highs, without much below 600 Hz or above 6 kHz.
@@ -534,9 +591,11 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
             if (settings.detectBreaths && dur <= 2.0) toEvent(s, EventKind::breath, 400.0, 6000.0, strongest);
             continue;
         }
-        // Creak: low-mid rasp or knocks, little above 2 kHz.
+        // Creak: low-mid rasp, little above 2 kHz, that goes on for a while and stands out (a
+        // short or faint one is the bow digging into a low string). Creaks made of separate
+        // knocks are found as trains of clicks.
         if (std::max(A[kLow], A[kMid]) >= loudest - 0.01 && A[kHigh] < loudest - 6.0) {
-            if (settings.detectCreaks && dur >= 0.06 && dur <= 3.0) toEvent(s, EventKind::creak, 80.0, 3000.0, strongest);
+            if (settings.detectCreaks && dur >= 0.25 && dur <= 3.0 && strongest >= onDb + 6.0) toEvent(s, EventKind::creak, 80.0, 3000.0, strongest);
             continue;
         }
         if (dur >= 0.06 && strongest >= onDb + 6.0) toEvent(s, EventKind::other, 0.0, nyquist, strongest);
