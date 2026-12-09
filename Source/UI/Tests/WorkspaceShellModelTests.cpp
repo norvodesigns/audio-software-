@@ -567,7 +567,7 @@ TEST_CASE ("Export renders the session with the chosen format", "[ui][adapter]")
     CHECK (reader->lengthInSamples == Approx (44100).margin (64));
 }
 
-TEST_CASE ("The header counts imported audio as well as recorded takes", "[ui][adapter]")
+TEST_CASE ("Imported files arrive as takes named after their files", "[ui][adapter]")
 {
     Fixture f;
     auto& m = *f.model;
@@ -577,7 +577,7 @@ TEST_CASE ("The header counts imported audio as well as recorded takes", "[ui][a
 
     // Two files from elsewhere, imported through the File menu's path
     juce::Array<juce::File> files;
-    for (auto name : { "Take A.wav", "Take B.wav" })
+    for (auto name : { "Allemande.wav", "Courante.wav" })
     {
         const auto file = f.folder.getChildFile ("elsewhere").getChildFile (name);
         REQUIRE (file.getParentDirectory().createDirectory().wasOk());
@@ -602,19 +602,57 @@ TEST_CASE ("The header counts imported audio as well as recorded takes", "[ui][a
 
     REQUIRE (finished);
     REQUIRE (result.wasOk());
-    CHECK (m.getImportedFileCount() == 2);
-    CHECK (m.getSessionSubtitle().startsWith ("2 imported files"));
+    CHECK (m.getUndoDescription() == "Import Takes 1-2");
 
-    // A recorded take as well
-    f.addTake (f.session().getTracks().front().uid, 2.0, 1.0);
-    CHECK (m.getSessionSubtitle().startsWith (juce::String ("1 take") + juce::String (juce::CharPointer_UTF8 (" \xc2\xb7 ")) + "2 imported files"));
+    // They count as takes, and each take names the file it came from.
+    CHECK (m.getImportedFileCount() == 0);
+    CHECK (m.getSessionSubtitle().startsWith ("2 takes"));
+    REQUIRE (m.getNumTakeLanes() == 2);
+    CHECK (m.getTakeLaneInfo (0).title == "Take 2");
+    CHECK (m.getTakeLaneInfo (0).detail.endsWith ("from Courante"));
+    CHECK (m.getTakeLaneInfo (1).title == "Take 1");
+    CHECK (m.getTakeLaneInfo (1).detail.endsWith ("from Allemande"));
 
-    // Deleting an imported file's clip stops counting it.
+    auto* comp = m.getComp();
+    REQUIRE (comp != nullptr);
+    REQUIRE (comp->getNumCompTakes() == 2);
+    for (int i = 0; i < 2; ++i)
+        CHECK (comp->getCompTake (i).detail.contains ("from "));
+
+    if (auto* practice = m.getPracticeModel())
+        for (int i = 0; i < practice->getNumPracticeTakes(); ++i)
+            CHECK (practice->getPracticeTakeName (i).contains ("from "));
+
+    // A recorded take has no file name.
+    f.addTake (f.session().getTracks().front().uid, 2.0, 1.0, 3);
+    CHECK (m.getSessionSubtitle().startsWith ("3 takes"));
+    CHECK (m.getTakeLaneInfo (0).title == "Take 3");
+    CHECK_FALSE (m.getTakeLaneInfo (0).detail.contains ("from "));
+
+    // Audio imported before imports became takes (no take number) is counted on its own.
+    SourceData legacy;
+    legacy.file = f.session().makeRelativePath (files[0]);
+    legacy.numChannels = 1;
+    legacy.length = 24000;
+    legacy.sampleRate = 48000.0;
+    legacy.origin = "imported";
+    legacy.name = "Sarabande";
+    const auto track = f.ops().addTrack ("Sarabande", 1, 0);
+    ClipData clip;
+    clip.source = f.ops().addSource (legacy);
+    clip.start = f.seconds (5.0);
+    clip.length = legacy.length;
+    REQUIRE (f.ops().addClip (track, clip) != 0);
+
+    CHECK (m.getImportedFileCount() == 1);
+    CHECK (m.getSessionSubtitle().startsWith (juce::String ("3 takes") + juce::String (juce::CharPointer_UTF8 (" \xc2\xb7 ")) + "1 imported file"));
+
+    // Deleting its clip stops counting it.
     juce::Array<Uid> clips;
-    for (const auto& c : f.session().getClips (f.session().getTracks().back().uid))
+    for (const auto& c : f.session().getClips (track))
         clips.add (c.uid);
     f.ops().deleteClips (clips);
-    CHECK (m.getImportedFileCount() == 1);
+    CHECK (m.getImportedFileCount() == 0);
 }
 
 //==============================================================================

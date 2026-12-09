@@ -1092,7 +1092,24 @@ juce::String WorkspaceShellModel::takeDetail (int take) const
             break;
     }
 
+    // Last, so a long file name is what gets cut short.
+    if (const auto file = importedTakeName (take); file.isNotEmpty())
+        detail << dot << "from " << file;
+
     return detail;
+}
+
+juce::String WorkspaceShellModel::importedTakeName (int take) const
+{
+    if (take <= 0)
+        return {};
+
+    // The engine names an imported source after its file (without the extension).
+    for (const auto& s : session().getSources())
+        if (s.take == take && s.origin == "imported")
+            return s.name;
+
+    return {};
 }
 
 const WaveformSource* WorkspaceShellModel::getTakeWaveform (int lane) const

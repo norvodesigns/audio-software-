@@ -28,8 +28,9 @@ namespace fermata::ui
       - Inputs: one card per track. Hardware inputs that no track uses are offered too while
         there are fewer than two cards, so a new session on a 2-input Scarlett shows both inputs.
         Arming (or monitoring) such an input creates a mono track for it.
-      - Take lanes: one lane per record pass, newest first, drawn from the first track that
-        has that take, on a shared timeline. A take being recorded is drawn live.
+      - Take lanes: one lane per take (a record pass or an imported file), newest first, drawn
+        from the first track that has that take, on a shared timeline. A take being recorded is
+        drawn live. An imported take's detail line names its file.
       - Take notes and verdicts live in the session's UI state (saved, not undoable).
 
     How the Comp workspace maps onto it (WorkspaceShellModelComp.cpp):
@@ -345,6 +346,7 @@ private:
     int currentTake() const;
     juce::ValueTree takeNotesNode (int take, bool create) const;
     juce::String takeDurationText (int take) const;
+    juce::String importedTakeName (int take) const;
     void report (const juce::String& title, const juce::Result&);
 
     void ensureLanes() const;
