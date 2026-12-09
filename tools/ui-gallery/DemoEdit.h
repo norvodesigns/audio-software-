@@ -53,6 +53,10 @@ public:
     float getRepairStrength() const override               { return strength; }
     bool getKeepRoomTone() const override                  { return roomTone; }
     void setRepairDefaults (float s, bool keep) override   { strength = s; roomTone = keep; }
+    NoiseReduction getNoiseReduction() const override      { return noiseReduction; }
+    void setNoiseReduction (const NoiseReduction&) override;
+    juce::Result learnNoiseProfile (juce::int64 start, juce::int64 end) override;
+    void forgetNoiseProfile() override;
     void setCompareOriginal (bool on) override             { comparing = on; ++version; }
     bool isComparingOriginal() const override              { return comparing; }
 
@@ -76,6 +80,7 @@ public:
     {
         std::vector<Piece> pieces;
         std::vector<ui::NoiseEvent> noises;
+        NoiseReduction noiseReduction;
     };
 
 private:
@@ -95,6 +100,7 @@ private:
     int current = -1;          // index of the latest step not undone
     State initial;
 
+    NoiseReduction noiseReduction { true, 12.0f, 0.5f, false };   // on, from the room tone
     ui::EditFadeShape fadeShape = ui::EditFadeShape::smooth;
     float strength = 0.8f;
     bool roomTone = true, comparing = false;

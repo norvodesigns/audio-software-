@@ -359,7 +359,7 @@ DemoEdit::DemoEdit()
     }
 
     std::sort (noises.begin(), noises.end(), [] (const auto& a, const auto& b) { return a.start < b.start; });
-    initial = { pieces, noises };
+    initial = { pieces, noises, noiseReduction };
 
     // The board's history, oldest first
     for (const auto& [what, where] : { std::pair<const char*, const char*> { "Fade in 120 ms", "0:00.0" },
@@ -418,7 +418,7 @@ void DemoEdit::push (const juce::String& what, const juce::String& where)
     ui::EditHistoryEntry e;
     e.what = what;
     e.where = where;
-    steps.push_back ({ e, { pieces, noises } });
+    steps.push_back ({ e, { pieces, noises, noiseReduction } });
     current = (int) steps.size() - 1;
     ++version;
 }
@@ -588,6 +588,7 @@ void DemoEdit::goToHistoryEntry (int index)
     current = step;
     pieces = steps[(size_t) step].after.pieces;
     noises = steps[(size_t) step].after.noises;
+    noiseReduction = steps[(size_t) step].after.noiseReduction;
     ++version;
 }
 
@@ -629,6 +630,31 @@ void DemoEdit::unhealNoise (int id)
             n.state = ui::NoiseState::review;
             push ("Remove repair", place (n.start));
         }
+}
+
+void DemoEdit::setNoiseReduction (const NoiseReduction& n)
+{
+    const auto learned = noiseReduction.learned;
+    noiseReduction = n;
+    noiseReduction.learned = learned;
+    push (n.enabled ? "Noise Reduction " + juce::String (juce::roundToInt (n.reduceDb)) + " dB" : juce::String ("Noise Reduction Off"), {});
+}
+
+juce::Result DemoEdit::learnNoiseProfile (juce::int64 start, juce::int64 end)
+{
+    if (std::abs (end - start) < at (0.05))
+        return juce::Result::fail ("Select at least 50 ms of room noise.");
+
+    noiseReduction.learned = true;
+    noiseReduction.enabled = true;
+    push ("Learn Noise Profile", {});
+    return juce::Result::ok();
+}
+
+void DemoEdit::forgetNoiseProfile()
+{
+    noiseReduction.learned = false;
+    push ("Forget Noise Profile", {});
 }
 
 void DemoEdit::repairRegion (juce::int64 start, juce::int64, float, float, float reduceDb)

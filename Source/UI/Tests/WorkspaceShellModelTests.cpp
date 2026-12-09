@@ -1639,3 +1639,96 @@ TEST_CASE ("Edit: split, gain, fades, silence and delete on every track, each on
     CHECK (edit->getEditFadeShape() == ui::EditFadeShape::linear);
     CHECK (m.getUndoDescription() == undoName);
 }
+
+#if FERMATA_HAS_REPAIRCORE
+TEST_CASE ("Edit: background noise reduction, from the room tone or a learnt pause, each change one step", "[ui][adapter][edit][repair]")
+{
+    Fixture f;
+    auto& m = *f.model;
+    auto* edit = m.getEditModel();
+    REQUIRE (edit != nullptr);
+    auto* repair = edit->getRepair();
+    REQUIRE (repair != nullptr);
+    REQUIRE (f.workspace->newSession (f.folder, "Noise", 48000.0).wasOk());
+    f.workspace->dispatchPendingMessages();
+
+    const auto file = writeTone (f.session().getAudioFolder().getChildFile ("tone.wav"), 48000.0, 6.0, 0.3f);
+    const auto track = f.ops().addTrack ("Violin", 1, 0);
+    SourceData src;
+    src.file = f.session().makeRelativePath (file);
+    src.numChannels = 1;
+    src.length = f.seconds (6.0);
+    src.sampleRate = 48000.0;
+    src.origin = "recorded";
+    src.take = f.session().allocateTakeNumber();
+    ClipData clip;
+    clip.source = f.ops().addSource (src);
+    clip.take = src.take;
+    clip.length = f.seconds (6.0);
+    clip.lane = 1;
+    REQUIRE (f.ops().addClip (track, clip) != 0);
+    clip.lane = compLane;
+    REQUIRE (f.ops().addClip (track, clip) != 0);
+
+    // Off until asked for
+    auto n = repair->getNoiseReduction();
+    CHECK_FALSE (n.enabled);
+    CHECK (n.reduceDb == Approx (12.0f));
+    CHECK (n.sensitivity == Approx (0.5f));
+    CHECK_FALSE (n.learned);
+
+    n.enabled = true;
+    n.reduceDb = 18.0f;
+    n.sensitivity = 0.7f;
+    auto version = repair->getRepairVersion();
+    repair->setNoiseReduction (n);
+    CHECK (repair->getRepairVersion() != version);
+    CHECK (m.getUndoDescription() == "Noise Reduction 18 dB");
+    n = repair->getNoiseReduction();
+    CHECK (n.enabled);
+    CHECK (n.reduceDb == Approx (18.0f));
+    CHECK (n.sensitivity == Approx (0.7f));
+
+    // A slider drag is one step, named for where it ends.
+    m.beginGesture ("Noise Reduction");
+    for (auto db : { 20.0f, 24.0f, 22.0f })
+    {
+        n.reduceDb = db;
+        repair->setNoiseReduction (n);
+    }
+    m.endGesture();
+    CHECK (m.getUndoDescription() == "Noise Reduction 22 dB");
+    m.undo();
+    CHECK (repair->getNoiseReduction().reduceDb == Approx (18.0f));
+
+    // Learning needs at least 50 ms of the comp.
+    const auto tooShort = repair->learnNoiseProfile (f.seconds (1.0), f.seconds (1.02));
+    CHECK (tooShort.failed());
+    CHECK (tooShort.getErrorMessage().contains ("50 ms"));
+    CHECK_FALSE (repair->getNoiseReduction().learned);
+
+    // Learnt from a pause while off: it comes on in the same step.
+    n = repair->getNoiseReduction();
+    n.enabled = false;
+    repair->setNoiseReduction (n);
+    CHECK (m.getUndoDescription() == "Noise Reduction Off");
+    const auto learnt = repair->learnNoiseProfile (f.seconds (2.0), f.seconds (2.5));
+    REQUIRE (learnt.wasOk());
+    CHECK (m.getUndoDescription() == "Learn Noise Profile");
+    n = repair->getNoiseReduction();
+    CHECK (n.learned);
+    CHECK (n.enabled);
+    m.undo();
+    n = repair->getNoiseReduction();
+    CHECK_FALSE (n.learned);
+    CHECK_FALSE (n.enabled);
+    m.redo();
+    CHECK (repair->getNoiseReduction().learned);
+
+    // Back to the room tone
+    repair->forgetNoiseProfile();
+    CHECK (m.getUndoDescription() == "Forget Noise Profile");
+    CHECK_FALSE (repair->getNoiseReduction().learned);
+    CHECK (repair->getNoiseReduction().enabled);
+}
+#endif
