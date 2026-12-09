@@ -79,6 +79,24 @@ namespace
         g.fillPath (p);
     }
 
+    /** "Fifth with G4, 4 cents wide": how a double stop's interval sounds now, from one string. */
+    juce::String describeInterval (const PitchNote& n)
+    {
+        const auto interval = n.partnerCents - n.correctedCents;
+        const auto pure = pureIntervalCents (interval);
+        auto text = intervalName (interval) + " with " + n.partnerName;
+
+        if (std::isnan (pure))
+            return text;
+
+        const auto error = std::abs (interval) - std::abs (pure);
+        const auto r = juce::roundToInt (std::abs (error));
+        if (r < 2)
+            return text + ", pure";
+
+        return text + ", " + juce::String (r) + " cents " + (error > 0.0 ? "wide" : "narrow");
+    }
+
     juce::String midiName (int midi)
     {
         static const char* const names[] = { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "G#", "A", "Bb", "B" };
@@ -223,6 +241,26 @@ public:
                 juce::PathStrokeType (1.2f).createDashedStroke (dashed, target, dashes, 2);
                 g.setColour (palette::brass.withAlpha (0.55f));
                 g.fillPath (dashed);
+            }
+        }
+
+        // The two strings of a double stop, joined like the notes of a chord
+        for (size_t i = 0; i + 1 < page.notes.size(); ++i)
+        {
+            const auto& a = page.notes[i];
+            const auto& b = page.notes[i + 1];
+            if (! a.doubleStop || b.ref != a.ref.partner())
+                continue;
+
+            const auto pa = pillFor (a, page.selection.count (a.ref) > 0 ? draggedOffset : 0.0);
+            const auto pb = pillFor (b, page.selection.count (b.ref) > 0 ? draggedOffset : 0.0);
+            const auto x = pa.getX() + pa.getHeight() * 0.5f;
+            const auto top = pa.getY() < pb.getY() ? pa : pb, bottom = pa.getY() < pb.getY() ? pb : pa;
+
+            if (bottom.getY() > top.getBottom())
+            {
+                g.setColour (palette::brass.withAlpha (0.45f));
+                g.fillRoundedRectangle (juce::Rectangle<float> (x - 0.75f, top.getBottom(), 1.5f, bottom.getY() - top.getBottom()), 0.75f);
             }
         }
 
@@ -702,12 +740,11 @@ private:
 
         if (page.pitch == nullptr || page.status != PitchStatus::ready || points == 0)
         {
-            played.clear();
-            corrected.clear();
+            curves = {};
             return;
         }
 
-        page.pitch->getPitchCurves (page.viewStart, page.viewEnd, points, played, corrected);
+        page.pitch->getPitchCurves (page.viewStart, page.viewEnd, points, curves);
     }
 
     //==============================================================================
@@ -785,7 +822,7 @@ private:
         g.fillRect (keys.getRight(), lanes.getY(), 1, lanes.getHeight());
     }
 
-    /** Double stops and other notes that aren't corrected: a hatched stretch, left as played. */
+    /** Notes too unsteady to correct: a hatched stretch, left as played. */
     void paintLeftAsPlayed (juce::Graphics& g, juce::Rectangle<int> lanes)
     {
         const auto rate = page.pitch != nullptr ? page.pitch->getPitchSampleRate() : 48000.0;
@@ -826,13 +863,19 @@ private:
             {
                 g.setColour (palette::textMuted);
                 g.setFont (Typography::ui (11.0f));
-                g.drawFittedText (juce::String (juce::CharPointer_UTF8 ("Double stop \xc2\xb7 left as played")),
+                g.drawFittedText (juce::String (juce::CharPointer_UTF8 ("Unsteady \xc2\xb7 left as played")),
                                   area.reduced (8.0f, 8.0f).withHeight (32.0f).toNearestInt(), juce::Justification::topLeft, 2, 1.0f);
             }
         }
     }
 
     void paintCurves (juce::Graphics& g, juce::Rectangle<int> lanes)
+    {
+        paintCurve (g, lanes, curves.played, curves.corrected);
+        paintCurve (g, lanes, curves.secondPlayed, curves.secondCorrected);   // double stops' other string
+    }
+
+    void paintCurve (juce::Graphics& g, juce::Rectangle<int> lanes, const std::vector<float>& played, const std::vector<float>& corrected)
     {
         const auto n = (int) played.size();
         if (n == 0 || corrected.size() != played.size())
@@ -941,7 +984,7 @@ private:
 
     int hiMidi = 81, loMidi = 62;
     float rowHeight = 30.0f;
-    std::vector<float> played, corrected;
+    PitchCurves curves;
     juce::int64 playhead = -1;
 
     Drag drag = Drag::none;
@@ -982,6 +1025,17 @@ public:
             page.refresh();
         };
         addAndMakeVisible (compare);
+
+        setVariant (pure, ButtonVariant::secondary);
+        pure.onClick = [this]
+        {
+            if (page.pitch != nullptr && pureRef.note >= 0)
+            {
+                page.pitch->retargetNotes ({ { pureRef, pureTargetCents } });
+                page.refresh();
+            }
+        };
+        addChildComponent (pure);
 
         setVariant (apply, ButtonVariant::primary);
         apply.onClick = [this]
@@ -1089,7 +1143,10 @@ public:
         else if (considered.size() == 1)
             line = worst->name + " at " + timeText (worst->start, rate, 1) + ", "
                  + (std::abs (worst->deviationCents) < 0.5 ? juce::String ("on its target") : signedCents (worst->deviationCents))
-                 + (worst->edited ? juce::String (", corrected") : juce::String());
+                 + (worst->edited ? juce::String (", corrected") : juce::String())
+                 + (worst->doubleStop ? ". " + describeInterval (*worst) : juce::String());
+        else if (considered.size() == 2 && considered[0]->doubleStop && considered[1]->ref == considered[0]->ref.partner())
+            line = "Double stop at " + timeText (considered[0]->start, rate, 1) + ". " + describeInterval (*considered[0]) + ".";
         else if (worst->intonation == Intonation::inTune)
             line = "Every note within 8 cents of its target.";
         else
@@ -1100,6 +1157,23 @@ public:
         depthText = vibratoWeight > 0.0 ? plusMinus + juce::String (juce::roundToInt (depthSum / vibratoWeight)) + centSign : juce::String ("-");
         suggestCount = judged == 0 ? juce::String() : out.empty() ? juce::String ("All in tune")
                                                                   : juce::String ((int) out.size()) + (out.size() == 1 ? " note" : " notes") + " beyond " + plusMinus + "8" + centSign;
+
+        // One string of a double stop: offer to tune it to the other (a pure interval).
+        pureRef = {};
+        if (ready && considered.size() == 1 && considered[0]->doubleStop && considered[0]->correctable)
+        {
+            const auto& n = *considered[0];
+            const auto interval = n.partnerCents - n.correctedCents;
+            const auto pureCents = pureIntervalCents (interval);
+
+            if (! std::isnan (pureCents) && std::abs (std::abs (interval) - std::abs (pureCents)) >= 0.5)
+            {
+                pureRef = n.ref;
+                pureTargetCents = n.partnerCents - pureCents;
+                pure.setButtonText ("Make the " + intervalName (interval).toLowerCase() + " pure");
+                pure.setTooltip ("Moves " + n.name + " so it rings with " + n.partnerName + ", which stays where it is");
+            }
+        }
 
         const auto range = page.getVisibleRange();
         const auto correctionOn = page.pitch->isCorrectionOn ({ range.getStart(), range.getEnd() });
@@ -1115,7 +1189,8 @@ public:
         loadDefaults();
 
         auto signature = caps + "|" + title + "|" + line + "|" + inTuneText + vibratoText + depthText + suggestCount + "|"
-                       + juce::String ((int) ready) + juce::String ((int) correctionOn);
+                       + juce::String ((int) ready) + juce::String ((int) correctionOn) + "|"
+                       + (pureRef.note >= 0 ? pure.getButtonText() : juce::String());
         for (const auto& s : suggestions)
             signature << s.ref.source << ":" << s.ref.note << ":" << juce::roundToInt (s.deviationCents) << ";";
 
@@ -1249,6 +1324,13 @@ public:
         lineArea = r.removeFromTop (36);
         r.removeFromTop (12);
 
+        pure.setVisible (ready && pureRef.note >= 0);
+        if (pure.isVisible())
+        {
+            pure.setBounds (r.removeFromTop (30));
+            r.removeFromTop (14);
+        }
+
         // Bottom up: the two actions, then the sliders above them
         auto buttons = r.removeFromBottom (38);
         compare.setBounds (buttons.removeFromLeft ((buttons.getWidth() - 8) / 2));
@@ -1312,9 +1394,11 @@ private:
 
     PitchPage& page;
     juce::Slider amount, vibrato, drift, smoothing;
-    juce::TextButton compare { "Compare A/B" }, apply { "Apply to selection" };
+    juce::TextButton compare { "Compare A/B" }, apply { "Apply to selection" }, pure;
     juce::OwnedArray<juce::TextButton> fixButtons;
     bool updating = false;
+    PitchNoteRef pureRef;            // the double-stop string "pure" moves (note -1 = none)
+    double pureTargetCents = 0.0;
 
     std::vector<PitchNote> suggestions;
     juce::String caps, title, line, inTuneText, vibratoText, depthText, suggestCount, lastSignature;

@@ -1,4 +1,5 @@
 #include "Model/AudioMath.h"
+#include "Model/PitchModel.h"
 #include "Shell/ScoreEngraving.h"
 #include <juce_core/juce_core.h>
 
@@ -243,5 +244,36 @@ public:
 };
 
 static ScoreEngravingTests scoreEngravingTests;
+
+//==============================================================================
+class DoubleStopIntervalTests : public juce::UnitTest
+{
+public:
+    DoubleStopIntervalTests() : juce::UnitTest ("Double stops: pure intervals and their names", "Fermata UI") {}
+
+    void runTest() override
+    {
+        beginTest ("The pure interval nearest, within 30 cents, keeps the direction");
+        expectWithinAbsoluteError (pureIntervalCents (700.0), 701.96, 1.0e-9);
+        expectWithinAbsoluteError (pureIntervalCents (-700.0), -701.96, 1.0e-9);
+        expectWithinAbsoluteError (pureIntervalCents (900.0), 884.36, 1.0e-9);
+        expectWithinAbsoluteError (pureIntervalCents (800.0), 813.69, 1.0e-9);
+        expectWithinAbsoluteError (pureIntervalCents (300.0), 315.64, 1.0e-9);
+        expectWithinAbsoluteError (pureIntervalCents (1200.0 + 400.0), 1586.31, 1.0e-9);   // a major tenth
+        expectWithinAbsoluteError (pureIntervalCents (5.0), 0.0, 1.0e-9);
+        expect (std::isnan (pureIntervalCents (200.0)));    // seconds have none
+        expect (std::isnan (pureIntervalCents (1000.0)));   // nor sevenths
+        expect (std::isnan (pureIntervalCents (600.0)));    // nor the tritone
+
+        beginTest ("Names by size, either direction");
+        expectEquals (intervalName (702.0), juce::String ("Fifth"));
+        expectEquals (intervalName (-884.0), juce::String ("Major sixth"));
+        expectEquals (intervalName (1586.0), juce::String ("Major tenth"));
+        expectEquals (intervalName (1200.0), juce::String ("Octave"));
+        expectEquals (intervalName (3000.0), juce::String ("Wide interval"));
+    }
+};
+
+static DoubleStopIntervalTests doubleStopIntervalTests;
 
 } // namespace fermata::ui

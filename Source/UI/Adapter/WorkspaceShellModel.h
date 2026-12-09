@@ -62,6 +62,11 @@ namespace fermata::ui
       - A source's PitchEdit starts with amount 0, so nothing moves until notes are given a
         correction; each change is one undo step through PitchService::setEdit. Tuning, key and
         reference A are kept for the session in UI_STATE and copied into every edit.
+      - A double stop (Note::secondCents) is two notes, one per string. Both strings fixed
+        together are a note edit without targets, moved by CorrectionSettings::correctDoubleStops
+        (always on in edits written here) to the main target and the pure interval from it;
+        moving, fixing or resetting one string gives both explicit targets at amount 1, the
+        other kept where it sounds.
 
     How the Practice workspace maps onto it (WorkspaceShellModelPractice.cpp):
       - The score and the reports are PracticeService's. Practice takes are the session's takes,
@@ -207,8 +212,7 @@ public:
     void analysePitch (juce::Range<juce::int64>) override;
     float getPitchAnalysisProgress() const override;
     std::vector<PitchNote> getPitchNotes (juce::Range<juce::int64>) const override;
-    void getPitchCurves (juce::int64 start, juce::int64 end, int numPoints,
-                         std::vector<float>& played, std::vector<float>& corrected) const override;
+    void getPitchCurves (juce::int64 start, juce::int64 end, int numPoints, PitchCurves&) const override;
     PitchSettings getPitchSettings() const override;
     void setPitchSettings (const PitchSettings&) override;
     juce::StringArray getTuningNames() const override;

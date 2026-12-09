@@ -82,7 +82,8 @@ private:
 };
 
 /** Pitch of bars 104 to 112 of the arpeggios, as on the Pitch design board: eighteen notes
-    with natural vibrato, two of them a double stop, one already corrected. */
+    with natural vibrato, two of them double stops (each string a note of its own), one already
+    corrected. */
 class DemoPitch : public ui::PitchModel
 {
 public:
@@ -99,8 +100,7 @@ public:
     void analysePitch (juce::Range<juce::int64>) override {}
     float getPitchAnalysisProgress() const override     { return 1.0f; }
     std::vector<ui::PitchNote> getPitchNotes (juce::Range<juce::int64>) const override;
-    void getPitchCurves (juce::int64 start, juce::int64 end, int numPoints,
-                         std::vector<float>& played, std::vector<float>& corrected) const override;
+    void getPitchCurves (juce::int64 start, juce::int64 end, int numPoints, ui::PitchCurves&) const override;
     ui::PitchSettings getPitchSettings() const override { return settings; }
     void setPitchSettings (const ui::PitchSettings& s) override { settings = s; ++version; }
     juce::StringArray getTuningNames() const override;
@@ -115,11 +115,24 @@ public:
 
     /** Every note that can be corrected (the snapshot selects them all). */
     std::vector<ui::PitchNoteRef> correctableNotes() const;
+    /** The lower string of the first double stop (a snapshot selects it alone). */
+    ui::PitchNoteRef doubleStopString() const { return { 1, 10, 1 }; }
 
 private:
-    struct DemoNote { int midi; double cents; bool doubleStop; double shift = 0.0; bool edited = false; };
+    struct DemoNote
+    {
+        int midi;
+        double cents;                    // off its target as played
+        int secondMidi = 0;              // a double stop's other string (0 = a single note)
+        double secondCents = 0.0;        // off the pure interval from the main note's target
+        double shift = 0.0, secondShift = 0.0;
+        bool edited = false, secondEdited = false;
+
+        bool isDoubleStop() const noexcept { return secondMidi > 0; }
+    };
 
     double targetOf (const DemoNote& n) const;
+    double secondTargetOf (const DemoNote& n) const;
     juce::Range<juce::int64> spanOf (size_t index) const;
     void update (ui::PitchNote&) const;
 

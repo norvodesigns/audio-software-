@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
+#include <optional>
 
 #if FERMATA_HAS_PITCHCORE
  #include <pitchcore/Serialization.h>
@@ -189,6 +191,120 @@ namespace
         const auto octave = (int) std::floor ((natural - letterPc) / 12.0 + 0.5) - 1;
         return juce::String (spelling.name()) + juce::String (octave);
     }
+
+    //==============================================================================
+    // Double stops: each string is a note of its own. Both strings fixed together are written as
+    // one note edit without targets, which pitchcore's correctDoubleStops rule moves to the main
+    // note's target and the pure interval from it (and keeps following the tuning settings).
+    // Anything else gives both strings explicit targets with the amount already applied.
+
+    /** Where the other string of a double stop belongs: the pure interval from the main note's
+        target, or the interval as played where there is no pure one near (pitchcore's rule). */
+    double secondTarget (const pitchcore::Note& n, double mainTarget)
+    {
+        const auto pure = pureIntervalCents (n.secondCents - n.centerCents);
+        return std::isnan (pure) ? n.secondCents + (mainTarget - n.centerCents) : mainTarget + pure;
+    }
+
+    /** The other string's written note, spelled from the main note's and the interval's size. */
+    juce::String secondName (const pitchcore::Spelling& main, int mainMidi, int secondMidi)
+    {
+        if (! main.known())
+            return juce::String (pitchcore::midiNoteName (secondMidi));
+
+        static constexpr char letters[] = { 'C', 'D', 'E', 'F', 'G', 'A', 'B' };
+        static constexpr int naturalPc[] = { 0, 2, 4, 5, 7, 9, 11 };
+        static constexpr int letterSteps[] = { 0, 1, 1, 2, 2, 3, 3, 4, 5, 5, 6, 6 };   // the tritone as a fourth
+
+        const auto semitones = secondMidi - mainMidi;
+        const auto size = std::abs (semitones);
+        const auto steps = (size / 12) * 7 + letterSteps[size % 12];
+        const auto mainIndex = (int) (std::find (std::begin (letters), std::end (letters), main.letter) - std::begin (letters));
+        const auto index = (((mainIndex + (semitones >= 0 ? steps : -steps)) % 7) + 7) % 7;
+
+        auto accidental = ((secondMidi % 12) - naturalPc[index] + 24) % 12;
+        if (accidental > 6)
+            accidental -= 12;
+
+        if (std::abs (accidental) > 2)
+            return juce::String (pitchcore::midiNoteName (secondMidi));
+
+        return noteName (pitchcore::Spelling { letters[index], accidental }, secondMidi);
+    }
+
+    struct Strings { double main = 0.0, second = 0.0; };
+
+    /** Where the two strings of a double stop sound, given its resolved correction. */
+    Strings soundingStrings (const pitchcore::Note& n, const pitchcore::ResolvedNote& r)
+    {
+        return { n.centerCents + (r.doubleStop ? r.centerShiftCents : 0.0),
+                 n.secondCents + (r.doubleStop ? r.secondShiftCents : 0.0) };
+    }
+
+    void eraseEdits (pitchcore::PitchEdit& edit, const pitchcore::Note& n)
+    {
+        for (int k; (k = findEditIndex (edit, n)) >= 0;)
+            edit.noteEdits.erase (edit.noteEdits.begin() + k);
+    }
+
+    /** Puts each string of a double stop at a pitch of its own (the amount already applied); a
+        double stop with both strings as played has no edit. */
+    void placeStrings (pitchcore::PitchEdit& edit, const pitchcore::Note& n, Strings to)
+    {
+        if (std::abs (to.main - n.centerCents) < 0.01 && std::abs (to.second - n.secondCents) < 0.01)
+        {
+            eraseEdits (edit, n);
+            return;
+        }
+
+        auto& e = editFor (edit, n);
+        e.targetCents = to.main;
+        e.secondTargetCents = to.second;
+        e.amount = 1.0;
+        e.bypass = false;
+    }
+
+    /** Whether one string of a double stop has a correction of its own. */
+    bool stringEdited (const pitchcore::PitchEdit& edit, const pitchcore::Note& n, int voice)
+    {
+        const auto i = findEditIndex (edit, n);
+        if (i < 0)
+            return false;
+
+        const auto& e = edit.noteEdits[(size_t) i];
+        if (e.bypass)
+            return false;
+
+        const auto& target = voice == 0 ? e.targetCents : e.secondTargetCents;
+        if (target.has_value())
+            return std::abs (*target - (voice == 0 ? n.centerCents : n.secondCents)) >= 0.01;
+
+        return edit.settings.correctDoubleStops;   // fixed with the other string
+    }
+
+    /** Readies an edit for writing. Edits from before double stops could be fixed as a whole left
+        a string without a target where it was played; that is spelled out before the rule that
+        moves such strings is switched on, so nothing already corrected changes. */
+    void prepareForDoubleStops (pitchcore::PitchEdit& edit, const pitchcore::Analysis& A)
+    {
+        if (edit.settings.correctDoubleStops)
+            return;
+
+        for (const auto& n : A.notes)
+        {
+            if (! n.isDoubleStop())
+                continue;
+
+            if (const auto i = findEditIndex (edit, n); i >= 0)
+            {
+                auto& e = edit.noteEdits[(size_t) i];
+                if (! e.targetCents.has_value())       e.targetCents = n.centerCents;
+                if (! e.secondTargetCents.has_value()) e.secondTargetCents = n.secondCents;
+            }
+        }
+
+        edit.settings.correctDoubleStops = true;
+    }
    #endif
 }
 
@@ -204,6 +320,22 @@ struct WorkspaceShellModel::PitchCache
     pitchcore::PitchEdit edit;
     bool hasEdit = false;
     pitchcore::CorrectionCurve curve;
+    std::vector<float> corrected, secondCorrected;   // per frame, as heard now
+    std::vector<int> doubleStopAt;                   // per frame, the double stop playing (-1 = none)
+    std::map<int, double> doubleStopConfidence;      // per double stop, how steadily both strings were heard
+
+    /** The resolved notes with the correction switched on (Compare A/B aside): where each note
+        goes, which is what an edit of one string keeps the other at. */
+    const std::vector<pitchcore::ResolvedNote>& resolvedWhenOn (pitchcore::CorrectionCurve& scratch) const
+    {
+        if (edit.enabled)
+            return curve.notes;
+
+        auto on = edit;
+        on.enabled = true;
+        scratch = pitchcore::buildCorrectionCurve (*analysis, on, targets);
+        return scratch.notes;
+    }
    #endif
 };
 
@@ -320,6 +452,37 @@ std::shared_ptr<WorkspaceShellModel::PitchCache> WorkspaceShellModel::pitchCache
 
         for (const auto& n : analysis->notes)
             c.measured.push_back (pitchcore::measurePitch (*analysis, n.start, n.end));
+
+        c.doubleStopAt.assign (analysis->frames.size(), -1);
+        const auto hop = (pitchcore::SampleIndex) juce::jmax (1, analysis->hopSize);
+        const auto frames = (pitchcore::SampleIndex) analysis->frames.size();
+
+        for (size_t i = 0; i < analysis->notes.size(); ++i)
+        {
+            const auto& n = analysis->notes[i];
+            if (! n.isDoubleStop())
+                continue;
+
+            const auto first = juce::jlimit ((pitchcore::SampleIndex) 0, frames, (n.start + hop / 2) / hop);
+            const auto last = juce::jlimit ((pitchcore::SampleIndex) 0, frames, (n.end + hop / 2) / hop);
+            int both = 0;
+
+            for (auto f = first; f < last; ++f)
+            {
+                c.doubleStopAt[(size_t) f] = (int) i;
+
+                // The tracker's periodicity is low on two strings by nature, so the judgement's
+                // confidence is the share of frames that hear both strings near their pitches.
+                const auto a = analysis->frameCents ((size_t) f);
+                const auto b = (size_t) f < analysis->secondCents.size() ? analysis->secondCents[(size_t) f] : std::numeric_limits<float>::quiet_NaN();
+                const auto near = [] (float x, double to) { return ! std::isnan (x) && std::abs ((double) x - to) <= 50.0; };
+
+                if ((near (a, n.centerCents) && near (b, n.secondCents)) || (near (a, n.secondCents) && near (b, n.centerCents)))
+                    ++both;
+            }
+
+            c.doubleStopConfidence[(int) i] = last > first ? (double) both / (double) (last - first) : 0.0;
+        }
     }
 
     if (c.version != pitchVersion)
@@ -339,6 +502,7 @@ std::shared_ptr<WorkspaceShellModel::PitchCache> WorkspaceShellModel::pitchCache
             applySettings (c.edit.settings, getPitchSettings());
             c.edit.settings.amount = 0.0;
             c.edit.settings.transitionMs = getCorrectionDefaults().transitionMs;
+            c.edit.settings.correctDoubleStops = true;
         }
 
         if (const auto key = targetsKey (c.edit.settings); key != c.targetsKey)
@@ -348,6 +512,8 @@ std::shared_ptr<WorkspaceShellModel::PitchCache> WorkspaceShellModel::pitchCache
         }
 
         c.curve = pitchcore::buildCorrectionCurve (*analysis, c.edit, c.targets);
+        c.corrected = pitchcore::correctedPitchCurve (*analysis, c.curve);
+        c.secondCorrected = pitchcore::correctedSecondPitchCurve (*analysis, c.curve);
     }
 
     return cache;
@@ -493,11 +659,48 @@ std::vector<PitchNote> WorkspaceShellModel::getPitchNotes (juce::Range<juce::int
             const auto& resolved = cache->curve.notes[i];
 
             PitchNote p;
-            p.ref = { (juce::int64) piece.clip.source, (int) i };
+            p.ref = { (juce::int64) piece.clip.source, (int) i, 0 };
             p.start = juce::jmax (start, piece.start);
             p.end = juce::jmin (end, piece.end);
-            p.playedCents = measured.valid ? measured.perceivedCents : n.centerCents;
             p.targetCents = target.cents;
+            p.name = noteName (target.spelling, target.midi);
+            p.take = clip.take;
+
+            if (n.isDoubleStop())
+            {
+                // Two notes, one per string, each judged against a target of its own.
+                const auto now = soundingStrings (n, resolved);
+                const auto otherTarget = secondTarget (n, target.cents);
+                const auto otherName = secondName (target.spelling, target.midi, (int) std::lround (otherTarget / 100.0));
+                const auto found = cache->doubleStopConfidence.find ((int) i);
+                const auto confidence = found != cache->doubleStopConfidence.end() ? found->second : 0.0;
+                const auto seconds = (double) n.length() / juce::jmax (1.0, A.sampleRate);
+
+                for (int voice = 0; voice < 2; ++voice)
+                {
+                    auto s = p;
+                    s.ref.voice = voice;
+                    s.doubleStop = true;
+                    s.playedCents = voice == 0 ? n.centerCents : n.secondCents;
+                    s.targetCents = voice == 0 ? target.cents : otherTarget;
+                    s.correctedCents = voice == 0 ? now.main : now.second;
+                    s.partnerCents = voice == 0 ? now.second : now.main;
+                    s.name = voice == 0 ? p.name : otherName;
+                    s.partnerName = voice == 0 ? otherName : p.name;
+                    s.edited = cache->hasEdit && stringEdited (cache->edit, n, voice);
+                    s.vibratoRateHz = voice == 0 ? n.vibratoRateHz : 0.0;
+                    s.vibratoDepthCents = voice == 0 ? n.vibratoDepthCents : 0.0;
+
+                    const auto judgement = pitchcore::classifyIntonation (s.correctedCents, s.targetCents, seconds, confidence);
+                    s.deviationCents = judgement.deviationCents;
+                    s.intonation = toIntonation ((int) judgement.severity);
+                    notes.push_back (std::move (s));
+                }
+
+                continue;
+            }
+
+            p.playedCents = measured.valid ? measured.perceivedCents : n.centerCents;
 
             // Where it sounds now: a corrected note's centre moves by the curve's shift.
             p.correctedCents = std::abs (resolved.centerShiftCents) > 1.0e-9 ? n.centerCents + resolved.centerShiftCents
@@ -508,17 +711,15 @@ std::vector<PitchNote> WorkspaceShellModel::getPitchNotes (juce::Range<juce::int
                                                                   measured.durationSeconds, confidence);
             p.deviationCents = judgement.deviationCents;
             p.intonation = toIntonation ((int) judgement.severity);
-            p.name = noteName (target.spelling, target.midi);
             p.correctable = n.correctable;
             p.edited = cache->hasEdit && findEditIndex (cache->edit, n) >= 0;
             p.vibratoRateHz = n.vibratoRateHz;
             p.vibratoDepthCents = n.vibratoDepthCents;
-            p.take = clip.take;
             notes.push_back (std::move (p));
         }
     }
 
-    std::sort (notes.begin(), notes.end(), [] (const auto& a, const auto& b) { return a.start < b.start; });
+    std::stable_sort (notes.begin(), notes.end(), [] (const auto& a, const auto& b) { return a.start < b.start; });
    #else
     juce::ignoreUnused (range);
    #endif
@@ -526,12 +727,13 @@ std::vector<PitchNote> WorkspaceShellModel::getPitchNotes (juce::Range<juce::int
     return notes;
 }
 
-void WorkspaceShellModel::getPitchCurves (juce::int64 start, juce::int64 end, int numPoints,
-                                          std::vector<float>& played, std::vector<float>& corrected) const
+void WorkspaceShellModel::getPitchCurves (juce::int64 start, juce::int64 end, int numPoints, PitchCurves& curves) const
 {
     const auto nan = std::numeric_limits<float>::quiet_NaN();
-    played.assign ((size_t) juce::jmax (0, numPoints), nan);
-    corrected.assign ((size_t) juce::jmax (0, numPoints), nan);
+    const auto size = (size_t) juce::jmax (0, numPoints);
+
+    for (auto* v : { &curves.played, &curves.corrected, &curves.secondPlayed, &curves.secondCorrected })
+        v->assign (size, nan);
 
    #if FERMATA_HAS_PITCHCORE
     if (numPoints <= 0 || end <= start)
@@ -570,25 +772,61 @@ void WorkspaceShellModel::getPitchCurves (juce::int64 start, juce::int64 end, in
         f0 = juce::jlimit ((juce::int64) 0, (juce::int64) A.frames.size(), f0);
         f1 = juce::jlimit ((juce::int64) 0, (juce::int64) A.frames.size(), f1);
 
-        double sumPlayed = 0.0, sumCorrected = 0.0;
-        int count = 0;
+        double sumPlayed = 0.0, sumCorrected = 0.0, sumSecond = 0.0, sumSecondCorrected = 0.0;
+        int count = 0, secondCount = 0;
+
+        auto at = [nan] (const std::vector<float>& v, size_t i) { return i < v.size() ? v[i] : nan; };
 
         for (auto f = f0; f < f1; ++f)
         {
-            const auto cents = A.frameCents ((size_t) f);
-            if (std::isnan (cents))
-                continue;
+            const auto t = (size_t) f;
+            auto played = A.frameCents (t), corrected = at (cache->corrected, t);
+            auto second = nan, secondCorrected = nan;
 
-            const auto shift = (size_t) f < cache->curve.shiftCents.size() ? cache->curve.shiftCents[(size_t) f] : 0.0f;
-            sumPlayed += cents;
-            sumCorrected += cents + shift;
-            ++count;
+            if (const auto owner = t < cache->doubleStopAt.size() ? cache->doubleStopAt[t] : -1; owner >= 0)
+            {
+                // Inside a double stop either measurement can follow either string: each goes to
+                // the string it is nearer.
+                const auto& n = A.notes[(size_t) owner];
+                second = at (A.secondCents, t);
+                secondCorrected = at (cache->secondCorrected, t);
+
+                auto distance = [] (float c, double to) { return std::isnan (c) ? 0.0 : std::abs ((double) c - to); };
+                const auto straight = distance (played, n.centerCents) + distance (second, n.secondCents);
+                const auto crossed = distance (played, n.secondCents) + distance (second, n.centerCents);
+
+                if (crossed < straight)
+                {
+                    std::swap (played, second);
+                    std::swap (corrected, secondCorrected);
+                }
+            }
+
+            if (! std::isnan (played))
+            {
+                sumPlayed += played;
+                sumCorrected += std::isnan (corrected) ? played : corrected;
+                ++count;
+            }
+
+            if (! std::isnan (second))
+            {
+                sumSecond += second;
+                sumSecondCorrected += std::isnan (secondCorrected) ? second : secondCorrected;
+                ++secondCount;
+            }
         }
 
         if (count > 0)
         {
-            played[(size_t) k] = (float) (sumPlayed / count);
-            corrected[(size_t) k] = (float) (sumCorrected / count);
+            curves.played[(size_t) k] = (float) (sumPlayed / count);
+            curves.corrected[(size_t) k] = (float) (sumCorrected / count);
+        }
+
+        if (secondCount > 0)
+        {
+            curves.secondPlayed[(size_t) k] = (float) (sumSecond / secondCount);
+            curves.secondCorrected[(size_t) k] = (float) (sumSecondCorrected / secondCount);
         }
     }
    #else
@@ -663,43 +901,91 @@ juce::StringArray WorkspaceShellModel::getKeyNames() const
 }
 
 //==============================================================================
+#if FERMATA_HAS_PITCHCORE
+namespace
+{
+    /** The strings of each note asked for, per source: bit 0 the note (or a double stop's main
+        string), bit 1 a double stop's other string. */
+    std::map<Uid, std::map<int, int>> stringsBySource (const std::vector<PitchNoteRef>& refs)
+    {
+        std::map<Uid, std::map<int, int>> result;
+        for (const auto& r : refs)
+            result[(Uid) r.source][r.note] |= (r.voice == 1 ? 2 : 1);
+        return result;
+    }
+}
+#endif
+
 void WorkspaceShellModel::correctNotes (const std::vector<PitchNoteRef>& refs, const NoteCorrection& correction)
 {
    #if FERMATA_HAS_PITCHCORE
-    std::map<Uid, std::vector<int>> bySource;
-    for (const auto& r : refs)
-        bySource[(Uid) r.source].push_back (r.note);
+    const juce::String name = refs.size() == 1 ? "Correct Note" : "Correct Notes";
+    EditOps::Gesture step (ops(), name);
+    const auto amount = juce::jlimit (0.0, 1.0, correction.amount);
 
-    EditOps::Gesture step (ops(), refs.size() == 1 ? "Correct Note" : "Correct Notes");
-
-    for (const auto& [source, indices] : bySource)
+    for (const auto& [source, strings] : stringsBySource (refs))
     {
         const auto cache = pitchCacheFor (source);
         if (cache == nullptr)
             continue;
 
+        const auto& A = *cache->analysis;
+        pitchcore::CorrectionCurve scratch;
+        const auto& on = cache->resolvedWhenOn (scratch);
+
         auto edit = cache->edit;
+        prepareForDoubleStops (edit, A);
         edit.enabled = true;
         edit.settings.transitionMs = juce::jlimit (0.0, 500.0, correction.transitionMs);
 
-        for (auto i : indices)
+        for (const auto& [i, which] : strings)
         {
-            if (! juce::isPositiveAndBelow (i, (int) cache->analysis->notes.size()))
+            if (! juce::isPositiveAndBelow (i, (int) A.notes.size()) || ! juce::isPositiveAndBelow (i, (int) cache->targets.notes.size()))
                 continue;
 
-            const auto& n = cache->analysis->notes[(size_t) i];
+            const auto& n = A.notes[(size_t) i];
+
+            if (n.isDoubleStop())
+            {
+                if (which == 3)
+                {
+                    // Both strings: the main one to its target, the other to the pure interval from
+                    // it (pitchcore's rule, so they follow later changes of tuning).
+                    auto& e = editFor (edit, n);
+                    e.targetCents.reset();
+                    e.secondTargetCents.reset();
+                    e.amount = amount;
+                    e.bypass = false;
+                }
+                else
+                {
+                    // One string toward its target; the other stays where it sounds.
+                    const auto mainTarget = cache->targets.notes[(size_t) i].cents;
+                    auto to = soundingStrings (n, on[(size_t) i]);
+
+                    if (which == 1)
+                        to.main = n.centerCents + amount * (mainTarget - n.centerCents);
+                    else
+                        to.second = n.secondCents + amount * (secondTarget (n, mainTarget) - n.secondCents);
+
+                    placeStrings (edit, n, to);
+                }
+
+                continue;
+            }
+
             if (! n.correctable)
-                continue;   // double stops and other non-plain notes stay as played
+                continue;   // too unsteady to correct: stays as played
 
             auto& e = editFor (edit, n);
             e.targetCents.reset();   // back to the musical target
-            e.amount = juce::jlimit (0.0, 1.0, correction.amount);
+            e.amount = amount;
             e.vibratoScale = juce::jlimit (0.0, 2.0, correction.vibratoScale);
             e.driftCorrection = juce::jlimit (0.0, 1.0, correction.driftCorrection);
             e.bypass = false;
         }
 
-        workspace.getPitch().setEdit (source, edit, refs.size() == 1 ? "Correct Note" : "Correct Notes");
+        workspace.getPitch().setEdit (source, edit, name);
     }
    #else
     juce::ignoreUnused (refs, correction);
@@ -709,9 +995,17 @@ void WorkspaceShellModel::correctNotes (const std::vector<PitchNoteRef>& refs, c
 void WorkspaceShellModel::retargetNotes (const std::vector<std::pair<PitchNoteRef, double>>& targets)
 {
    #if FERMATA_HAS_PITCHCORE
-    std::map<Uid, std::vector<std::pair<int, double>>> bySource;
+    struct Move { std::optional<double> main, second; };
+    std::map<Uid, std::map<int, Move>> bySource;
+
     for (const auto& [ref, cents] : targets)
-        bySource[(Uid) ref.source].push_back ({ ref.note, cents });
+    {
+        if (! std::isfinite (cents))
+            continue;
+
+        auto& move = bySource[(Uid) ref.source][ref.note];
+        (ref.voice == 1 ? move.second : move.main) = cents;
+    }
 
     const juce::String name = targets.size() == 1 ? "Move Note" : "Move Notes";
     EditOps::Gesture step (ops(), name);
@@ -722,16 +1016,35 @@ void WorkspaceShellModel::retargetNotes (const std::vector<std::pair<PitchNoteRe
         if (cache == nullptr)
             continue;
 
+        const auto& A = *cache->analysis;
+        pitchcore::CorrectionCurve scratch;
+        const auto& on = cache->resolvedWhenOn (scratch);
+
         auto edit = cache->edit;
+        prepareForDoubleStops (edit, A);
         edit.enabled = true;
 
-        for (const auto& [index, cents] : moves)
+        for (const auto& [index, move] : moves)
         {
-            if (! juce::isPositiveAndBelow (index, (int) cache->analysis->notes.size()) || ! std::isfinite (cents))
+            if (! juce::isPositiveAndBelow (index, (int) A.notes.size()))
                 continue;
 
-            auto& e = editFor (edit, cache->analysis->notes[(size_t) index]);
-            e.targetCents = cents;
+            const auto& n = A.notes[(size_t) index];
+
+            if (n.isDoubleStop())
+            {
+                auto to = soundingStrings (n, on[(size_t) index]);
+                if (move.main.has_value())   to.main = *move.main;
+                if (move.second.has_value()) to.second = *move.second;
+                placeStrings (edit, n, to);
+                continue;
+            }
+
+            if (! move.main.has_value())
+                continue;
+
+            auto& e = editFor (edit, n);
+            e.targetCents = *move.main;
             e.amount = 1.0;
             e.bypass = false;
         }
@@ -746,33 +1059,47 @@ void WorkspaceShellModel::retargetNotes (const std::vector<std::pair<PitchNoteRe
 void WorkspaceShellModel::resetNotes (const std::vector<PitchNoteRef>& refs)
 {
    #if FERMATA_HAS_PITCHCORE
-    std::map<Uid, std::vector<int>> bySource;
-    for (const auto& r : refs)
-        bySource[(Uid) r.source].push_back (r.note);
-
     EditOps::Gesture step (ops(), "Reset Notes");
 
-    for (const auto& [source, indices] : bySource)
+    for (const auto& [source, strings] : stringsBySource (refs))
     {
         const auto cache = pitchCacheFor (source);
         if (cache == nullptr || ! cache->hasEdit)
             continue;
 
+        const auto& A = *cache->analysis;
+        pitchcore::CorrectionCurve scratch;
+        const auto& on = cache->resolvedWhenOn (scratch);
+
         auto edit = cache->edit;
+        prepareForDoubleStops (edit, A);
         bool changed = false;
 
-        for (auto i : indices)
+        for (const auto& [i, which] : strings)
         {
-            if (! juce::isPositiveAndBelow (i, (int) cache->analysis->notes.size()))
+            if (! juce::isPositiveAndBelow (i, (int) A.notes.size()))
                 continue;
 
-            const auto& n = cache->analysis->notes[(size_t) i];
+            const auto& n = A.notes[(size_t) i];
+            if (findEditIndex (edit, n) < 0)
+                continue;
 
-            for (int k; (k = findEditIndex (edit, n)) >= 0;)
+            changed = true;
+
+            if (n.isDoubleStop() && which != 3)
             {
-                edit.noteEdits.erase (edit.noteEdits.begin() + k);
-                changed = true;
+                // One string back as played; the other stays where it sounds.
+                auto to = soundingStrings (n, on[(size_t) i]);
+                if (which == 1)
+                    to.main = n.centerCents;
+                else
+                    to.second = n.secondCents;
+
+                placeStrings (edit, n, to);
+                continue;
             }
+
+            eraseEdits (edit, n);
         }
 
         if (changed)

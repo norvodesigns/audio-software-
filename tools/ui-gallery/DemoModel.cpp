@@ -458,11 +458,18 @@ bool DemoComp::performSourceDestEdit (ui::CompEditMode mode)
 DemoPitch::DemoPitch()
 {
     const std::pair<int, double> seq[] = { { 74, 4 }, { 77, 18 }, { 81, -6 }, { 77, 9 }, { 74, -3 }, { 69, -11 },
-                                           { 72, -14 }, { 76, 6 }, { 79, 2 }, { 76, -8 }, { 72, 0 }, { 67, 0 },
+                                           { 72, -14 }, { 76, 6 }, { 79, 2 }, { 76, -8 }, { 72, 3 }, { 70, 5 },
                                            { 70, 12 }, { 74, -5 }, { 77, 7 }, { 74, -2 }, { 70, 10 }, { 65, -9 } };
 
-    for (size_t j = 0; j < std::size (seq); ++j)
-        phrase.push_back ({ seq[j].first, seq[j].second, j == 10 || j == 11 });
+    for (const auto& [midi, cents] : seq)
+        phrase.push_back ({ midi, cents });
+
+    // Two double stops: C5 over a fifth-low F4 (the F 13 cents under a pure fifth), then
+    // B-flat 4 over D4, a sixth that rings.
+    phrase[10].secondMidi = 65;
+    phrase[10].secondCents = -13.0;
+    phrase[11].secondMidi = 62;
+    phrase[11].secondCents = 2.0;
 
     phrase[6].shift = 14.0;   // the C already fixed
     phrase[6].edited = true;
@@ -475,6 +482,11 @@ double DemoPitch::targetOf (const DemoNote& n) const
     return n.midi * 100.0 + 1200.0 * std::log2 (settings.referenceHz / 440.0);
 }
 
+double DemoPitch::secondTargetOf (const DemoNote& n) const
+{
+    return targetOf (n) + ui::pureIntervalCents ((n.secondMidi - n.midi) * 100.0);
+}
+
 juce::Range<juce::int64> DemoPitch::spanOf (size_t index) const
 {
     const auto slot = (DemoComp::bar (105) - DemoComp::bar (104)) / 2;
@@ -485,20 +497,38 @@ juce::Range<juce::int64> DemoPitch::spanOf (size_t index) const
 void DemoPitch::update (ui::PitchNote& p) const
 {
     const auto& n = phrase[(size_t) p.ref.note];
-    p.targetCents = targetOf (n);
-    p.playedCents = p.targetCents + n.cents;
-    p.correctedCents = p.playedCents + (correctionOn ? n.shift : 0.0);
-    p.deviationCents = p.correctedCents - p.targetCents;
-    p.edited = n.edited;
+    const auto on = correctionOn ? 1.0 : 0.0;
+    const auto mainPlayed = targetOf (n) + n.cents;
+    const auto mainNow = mainPlayed + on * n.shift;
 
+    if (p.ref.voice == 1)
+    {
+        p.targetCents = secondTargetOf (n);
+        p.playedCents = p.targetCents + n.secondCents;
+        p.correctedCents = p.playedCents + on * n.secondShift;
+        p.partnerCents = mainNow;
+        p.edited = n.secondEdited;
+    }
+    else
+    {
+        p.targetCents = targetOf (n);
+        p.playedCents = mainPlayed;
+        p.correctedCents = mainNow;
+        p.edited = n.edited;
+
+        if (n.isDoubleStop())
+            p.partnerCents = secondTargetOf (n) + n.secondCents + on * n.secondShift;
+    }
+
+    p.deviationCents = p.correctedCents - p.targetCents;
     const auto a = std::abs (p.deviationCents);
-    p.intonation = n.doubleStop ? ui::Intonation::uncertain
-                 : a <= 8.0 ? ui::Intonation::inTune : a <= 20.0 ? ui::Intonation::noticeable : ui::Intonation::clearlyOut;
+    p.intonation = a <= 8.0 ? ui::Intonation::inTune : a <= 20.0 ? ui::Intonation::noticeable : ui::Intonation::clearlyOut;
 }
 
 std::vector<ui::PitchNote> DemoPitch::getPitchNotes (juce::Range<juce::int64> range) const
 {
     static const char* const names[] = { "C", "C#", "D", "Eb", "E", "F", "F#", "G", "G#", "A", "Bb", "B" };
+    auto nameOf = [] (int midi) { return juce::String (names[midi % 12]) + juce::String (midi / 12 - 1); };
     std::vector<ui::PitchNote> notes;
 
     for (size_t j = 0; j < phrase.size(); ++j)
@@ -507,28 +537,35 @@ std::vector<ui::PitchNote> DemoPitch::getPitchNotes (juce::Range<juce::int64> ra
         if (! span.intersects (range))
             continue;
 
-        ui::PitchNote p;
-        p.ref = { 1, (int) j };
-        p.start = span.getStart();
-        p.end = span.getEnd();
-        p.name = juce::String (names[phrase[j].midi % 12]) + juce::String (phrase[j].midi / 12 - 1);
-        p.correctable = ! phrase[j].doubleStop;
-        p.vibratoRateHz = phrase[j].doubleStop ? 0.0 : 5.4 + 0.05 * (double) (j % 5);
-        p.vibratoDepthCents = phrase[j].doubleStop ? 0.0 : 19.0 + (double) (j % 4);
-        p.take = 2;
-        update (p);
-        notes.push_back (p);
+        const auto& n = phrase[j];
+
+        for (int voice = 0; voice < (n.isDoubleStop() ? 2 : 1); ++voice)
+        {
+            ui::PitchNote p;
+            p.ref = { 1, (int) j, voice };
+            p.start = span.getStart();
+            p.end = span.getEnd();
+            p.name = nameOf (voice == 0 ? n.midi : n.secondMidi);
+            p.doubleStop = n.isDoubleStop();
+            p.partnerName = n.isDoubleStop() ? nameOf (voice == 0 ? n.secondMidi : n.midi) : juce::String();
+            p.vibratoRateHz = n.isDoubleStop() ? 0.0 : 5.4 + 0.05 * (double) (j % 5);
+            p.vibratoDepthCents = n.isDoubleStop() ? 0.0 : 19.0 + (double) (j % 4);
+            p.take = 2;
+            update (p);
+            notes.push_back (p);
+        }
     }
 
     return notes;
 }
 
-void DemoPitch::getPitchCurves (juce::int64 start, juce::int64 end, int numPoints,
-                                std::vector<float>& played, std::vector<float>& corrected) const
+void DemoPitch::getPitchCurves (juce::int64 start, juce::int64 end, int numPoints, ui::PitchCurves& curves) const
 {
     const auto nan = std::numeric_limits<float>::quiet_NaN();
-    played.assign ((size_t) juce::jmax (0, numPoints), nan);
-    corrected.assign ((size_t) juce::jmax (0, numPoints), nan);
+    for (auto* v : { &curves.played, &curves.corrected, &curves.secondPlayed, &curves.secondCorrected })
+        v->assign ((size_t) juce::jmax (0, numPoints), nan);
+
+    const auto on = correctionOn ? 1.0 : 0.0;
 
     for (int k = 0; k < numPoints; ++k)
     {
@@ -543,11 +580,20 @@ void DemoPitch::getPitchCurves (juce::int64 start, juce::int64 end, int numPoint
             const auto& n = phrase[j];
             const auto seconds = (double) (t - span.getStart()) / DemoComp::rate;
             const auto u = (double) (t - span.getStart()) / (double) span.getLength();
-            const auto vibrato = n.doubleStop ? 0.0 : 21.0 * std::sin (2.0 * juce::MathConstants<double>::pi * 5.6 * seconds + (double) j) * juce::jmin (1.0, u * 3.0);
+            const auto vibrato = n.isDoubleStop() ? 4.0 * std::sin (2.0 * juce::MathConstants<double>::pi * 5.1 * seconds)
+                                                  : 21.0 * std::sin (2.0 * juce::MathConstants<double>::pi * 5.6 * seconds + (double) j) * juce::jmin (1.0, u * 3.0);
             const auto drift = (double) (((int) j * 37) % 11 - 5) * u;
             const auto p = targetOf (n) + n.cents + vibrato + drift;
-            played[(size_t) k] = (float) p;
-            corrected[(size_t) k] = (float) (p + (correctionOn ? n.shift : 0.0));
+            curves.played[(size_t) k] = (float) p;
+            curves.corrected[(size_t) k] = (float) (p + on * n.shift);
+
+            if (n.isDoubleStop())
+            {
+                const auto q = secondTargetOf (n) + n.secondCents + 0.6 * vibrato - drift;
+                curves.secondPlayed[(size_t) k] = (float) q;
+                curves.secondCorrected[(size_t) k] = (float) (q + on * n.secondShift);
+            }
+
             break;
         }
     }
@@ -571,11 +617,20 @@ juce::StringArray DemoPitch::getKeyNames() const
 void DemoPitch::correctNotes (const std::vector<ui::PitchNoteRef>& refs, const ui::NoteCorrection& c)
 {
     for (const auto& r : refs)
-        if (auto& n = phrase[(size_t) r.note]; ! n.doubleStop)
+    {
+        auto& n = phrase[(size_t) r.note];
+
+        if (r.voice == 1)
+        {
+            n.secondShift = -n.secondCents * c.amount;
+            n.secondEdited = true;
+        }
+        else
         {
             n.shift = -n.cents * c.amount;
             n.edited = true;
         }
+    }
 
     ++version;
 }
@@ -585,8 +640,17 @@ void DemoPitch::retargetNotes (const std::vector<std::pair<ui::PitchNoteRef, dou
     for (const auto& [r, cents] : moves)
     {
         auto& n = phrase[(size_t) r.note];
-        n.shift = cents - (targetOf (n) + n.cents);
-        n.edited = true;
+
+        if (r.voice == 1)
+        {
+            n.secondShift = cents - (secondTargetOf (n) + n.secondCents);
+            n.secondEdited = true;
+        }
+        else
+        {
+            n.shift = cents - (targetOf (n) + n.cents);
+            n.edited = true;
+        }
     }
 
     ++version;
@@ -596,8 +660,18 @@ void DemoPitch::resetNotes (const std::vector<ui::PitchNoteRef>& refs)
 {
     for (const auto& r : refs)
     {
-        phrase[(size_t) r.note].shift = 0.0;
-        phrase[(size_t) r.note].edited = false;
+        auto& n = phrase[(size_t) r.note];
+
+        if (r.voice == 1)
+        {
+            n.secondShift = 0.0;
+            n.secondEdited = false;
+        }
+        else
+        {
+            n.shift = 0.0;
+            n.edited = false;
+        }
     }
 
     ++version;
@@ -607,8 +681,8 @@ std::vector<ui::PitchNoteRef> DemoPitch::correctableNotes() const
 {
     std::vector<ui::PitchNoteRef> refs;
     for (size_t j = 0; j < phrase.size(); ++j)
-        if (! phrase[j].doubleStop)
-            refs.push_back ({ 1, (int) j });
+        for (int voice = 0; voice < (phrase[j].isDoubleStop() ? 2 : 1); ++voice)
+            refs.push_back ({ 1, (int) j, voice });
     return refs;
 }
 
