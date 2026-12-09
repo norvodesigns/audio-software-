@@ -5,8 +5,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <vector>
 
+#include "DoubleStop.h"
+#include "Segmenter.h"
 #include "Sinc.h"
 
 namespace pitchcore {
@@ -27,7 +30,13 @@ public:
         T = static_cast<int>(A.frames.size());
         buildMarkF0();
         buildMarks();
+        buildDoubleStops();
+        for (const auto* v : {&C.shiftCents, &C.formantCents})
+            for (float x : *v) psolaActive = psolaActive || x != 0.0f;
     }
+
+    /// Pitch-synchronous part has nothing to do (only double stops move, or nothing).
+    bool psolaIdentity() const { return !psolaActive; }
 
     double ratioAt(double t) const {
         const double cents = frameInterp(C.shiftCents, t);
@@ -48,6 +57,9 @@ public:
     std::vector<char> sync;       // mark sits in an unvoiced, uncorrected stretch
     std::vector<char> syncStart;  // safe restart point for range rendering
     double maxSpacing = 0.0;
+    std::vector<detail::DoubleStopShifter> doubleStops;  // double stops moved note by note
+    SampleIndex doubleStopContext = 0;
+    bool psolaActive = false;
 
     int frameIndex(double t) const { return std::clamp(static_cast<int>(std::floor(t / hop)), 0, std::max(0, T - 1)); }
 
@@ -67,6 +79,17 @@ private:
     bool active(int f) const {
         return (f < static_cast<int>(C.shiftCents.size()) && C.shiftCents[static_cast<size_t>(f)] != 0.0f) ||
                (f < static_cast<int>(C.formantCents.size()) && C.formantCents[static_cast<size_t>(f)] != 0.0f);
+    }
+
+    void buildDoubleStops() {
+        if (C.doubleStopMainCents.empty() && C.doubleStopSecondCents.empty()) return;
+        for (size_t i = 0; i < A.notes.size(); ++i) {
+            if (!A.notes[i].isDoubleStop()) continue;
+            detail::DoubleStopShifter d(A, static_cast<int>(i), C.doubleStopMainCents, C.doubleStopSecondCents);
+            if (!d.active()) continue;
+            doubleStopContext = std::max(doubleStopContext, d.context());
+            doubleStops.push_back(std::move(d));
+        }
     }
 
     void buildMarkF0() {
@@ -150,6 +173,15 @@ private:
 
 namespace {
 
+void copyThrough(const float* const* sourceWindow, SampleIndex srcStart, SampleIndex srcLength, int numChannels,
+                 SampleIndex N, SampleIndex startSample, SampleIndex numSamples, float* const* dest) {
+    for (int ch = 0; ch < numChannels; ++ch)
+        for (SampleIndex i = 0; i < numSamples; ++i) {
+            const SampleIndex s = startSample + i - srcStart;
+            dest[ch][i] = (startSample + i >= 0 && startSample + i < N && s >= 0 && s < srcLength) ? sourceWindow[ch][s] : 0.0f;
+        }
+}
+
 /// Shared implementation. `source` holds samples [srcStart, srcStart + srcLength) of the full
 /// source; reads outside it (and outside [0, N)) are zero.
 void renderImpl(const float* const* sourceWindow, SampleIndex srcStart, SampleIndex srcLength, int numChannels,
@@ -158,19 +190,45 @@ void renderImpl(const float* const* sourceWindow, SampleIndex srcStart, SampleIn
     if (numSamples <= 0 || numChannels <= 0) return;
     const SampleIndex N = analysis.numSamples;
     if (curve.isIdentity() || analysis.frames.empty()) {
-        for (int ch = 0; ch < numChannels; ++ch)
-            for (SampleIndex i = 0; i < numSamples; ++i) {
-                const SampleIndex s = startSample + i - srcStart;
-                dest[ch][i] = (startSample + i < N && s >= 0 && s < srcLength) ? sourceWindow[ch][s] : 0.0f;
+        copyThrough(sourceWindow, srcStart, srcLength, numChannels, N, startSample, numSamples, dest);
+        if (progress) progress(1.0);
+        return;
+    }
+    std::unique_ptr<Plan> own;
+    if (!prepared) own = std::make_unique<Plan>(analysis, curve);
+    const Plan& plan = prepared ? *prepared : *own;
+
+    // Double stops moved note by note: their change is added to the source first (a pass of its
+    // own, independent of the requested range), then the pitch-synchronous pass runs on that.
+    std::vector<std::vector<float>> modified;
+    std::vector<const float*> modifiedPtrs;
+    if (!plan.doubleStops.empty()) {
+        const SampleIndex ctx = static_cast<SampleIndex>(std::ceil(1.5 * plan.maxSpacing)) + detail::SincInterpolator::kHalfWidth + 4;
+        const SampleIndex r0 = std::max<SampleIndex>({srcStart, startSample - ctx, 0});
+        const SampleIndex r1 = std::min<SampleIndex>({srcStart + srcLength, startSample + numSamples + ctx, N});
+        bool touches = false;
+        for (const auto& d : plan.doubleStops) touches = touches || (d.begin() < r1 && d.end() > r0);
+        if (touches && r1 > r0) {
+            modified.assign(static_cast<size_t>(numChannels), std::vector<float>(static_cast<size_t>(r1 - r0)));
+            for (int ch = 0; ch < numChannels; ++ch) {
+                std::copy(sourceWindow[ch] + (r0 - srcStart), sourceWindow[ch] + (r1 - srcStart), modified[static_cast<size_t>(ch)].begin());
+                modifiedPtrs.push_back(modified[static_cast<size_t>(ch)].data());
             }
+            std::vector<float*> outPtrs;
+            for (auto& m : modified) outPtrs.push_back(m.data());
+            for (const auto& d : plan.doubleStops)
+                d.addChange(sourceWindow, srcStart, srcLength, numChannels, r0, r1, outPtrs.data(), r0);
+            sourceWindow = modifiedPtrs.data();
+            srcStart = r0;
+            srcLength = r1 - r0;
+        }
+    }
+    if (plan.psolaIdentity()) {
+        copyThrough(sourceWindow, srcStart, srcLength, numChannels, N, startSample, numSamples, dest);
         if (progress) progress(1.0);
         return;
     }
     const SampleIndex winLen = std::min(srcLength, N - srcStart);
-
-    std::unique_ptr<Plan> own;
-    if (!prepared) own = std::make_unique<Plan>(analysis, curve);
-    const Plan& plan = prepared ? *prepared : *own;
     const auto& marks = plan.marks;
     const int M = static_cast<int>(marks.size());
     const SampleIndex outStart = startSample, outEnd = startSample + numSamples;
@@ -291,8 +349,10 @@ SampleRange requiredRange(const Analysis& analysis, const CorrectionCurve& curve
         // selection, formant read rates 0.5..2), plus the interpolation taps.
         std::unique_ptr<Plan> own;
         if (!plan) own = std::make_unique<Plan>(analysis, curve);
-        const double spacing = (plan ? *plan : *own).maxSpacing;
-        context = static_cast<SampleIndex>(std::ceil(1.5 * spacing)) + detail::SincInterpolator::kHalfWidth + 4;
+        const Plan& p = plan ? *plan : *own;
+        context = static_cast<SampleIndex>(std::ceil(1.5 * p.maxSpacing)) + detail::SincInterpolator::kHalfWidth + 4;
+        // Moved double stops read up to one fit window beyond the samples they change.
+        if (!p.doubleStops.empty()) context += p.doubleStopContext;
     }
     r.start = std::clamp<SampleIndex>(startSample - context, 0, N);
     r.end = std::clamp<SampleIndex>(startSample + numSamples + context, 0, N);
@@ -352,20 +412,47 @@ SampleRange changedRange(const Analysis& analysis, const CorrectionCurve& before
             last = f;
         }
     }
-    if (first < 0) return {};
+    // A double stop moved note by note changes as a whole (its phase tracks run through the note)
+    // when either of its shift curves changes anywhere inside it.
+    SampleIndex dsStart = std::numeric_limits<SampleIndex>::max(), dsEnd = std::numeric_limits<SampleIndex>::min();
+    for (const auto& n : analysis.notes) {
+        if (!n.isDoubleStop()) continue;
+        const int f0 = std::max(0, static_cast<int>(n.start / analysis.hopSize) - 1);
+        const int f1 = std::min(T, static_cast<int>(n.end / analysis.hopSize) + 2);
+        bool differs = false;
+        for (int f = f0; f < f1 && !differs; ++f)
+            differs = at(before.doubleStopMainCents, f) != at(after.doubleStopMainCents, f) ||
+                      at(before.doubleStopSecondCents, f) != at(after.doubleStopSecondCents, f);
+        if (!differs) continue;
+        dsStart = std::min(dsStart, n.start);
+        dsEnd = std::max(dsEnd, n.end);
+    }
+    const bool dsChanged = dsStart < dsEnd;
+    if (first < 0 && !dsChanged) return {};
     const double margin = analysis.sampleRate * 0.03;
-    SampleRange r;
-    r.start = std::max<SampleIndex>(0, static_cast<SampleIndex>((first - 1) * static_cast<double>(analysis.hopSize) - margin));
-    // After the last change both renders realign at the next restart point of either curve.
     const Plan pa(analysis, after), pb(analysis, before);
-    const double lastSample = (last + 1.0) * analysis.hopSize;
-    auto nextSync = [&](const Plan& p) {
-        for (size_t k = 0; k < p.marks.size(); ++k)
-            if (p.syncStart[k] && p.marks[k] > lastSample) return p.marks[k];
-        return static_cast<double>(analysis.numSamples);
-    };
-    const double resync = std::max(nextSync(pa), nextSync(pb));
-    r.end = std::min<SampleIndex>(analysis.numSamples, static_cast<SampleIndex>(std::ceil(resync + margin)));
+    SampleRange r;
+    r.start = analysis.numSamples;
+    r.end = 0;
+    if (first >= 0) {
+        r.start = std::max<SampleIndex>(0, static_cast<SampleIndex>((first - 1) * static_cast<double>(analysis.hopSize) - margin));
+        // After the last change both renders realign at the next restart point of either curve.
+        const double lastSample = (last + 1.0) * analysis.hopSize;
+        auto nextSync = [&](const Plan& p) {
+            for (size_t k = 0; k < p.marks.size(); ++k)
+                if (p.syncStart[k] && p.marks[k] > lastSample) return p.marks[k];
+            return static_cast<double>(analysis.numSamples);
+        };
+        const double resync = std::max(nextSync(pa), nextSync(pb));
+        r.end = std::min<SampleIndex>(analysis.numSamples, static_cast<SampleIndex>(std::ceil(resync + margin)));
+    }
+    if (dsChanged) {
+        // The pitch-synchronous pass reads the changed source up to 1.5 mark spacings away.
+        const double spacing = std::max(pa.maxSpacing, pb.maxSpacing);
+        const SampleIndex ctx = static_cast<SampleIndex>(std::ceil(std::max(1.5 * spacing + detail::SincInterpolator::kHalfWidth + 4, margin)));
+        r.start = std::min(r.start, std::max<SampleIndex>(0, dsStart - ctx));
+        r.end = std::max(r.end, std::min(analysis.numSamples, dsEnd + ctx));
+    }
     return r;
 }
 

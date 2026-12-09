@@ -2,14 +2,18 @@ add_executable(pitchcore_tests
     TestSignals.cpp
     test_analysis.cpp
     test_correction.cpp
+    test_double_stops.cpp
     test_intonation.cpp
     test_note_targets.cpp
+    test_polyphony.cpp
+    test_quality.cpp
     test_render.cpp
     test_segmentation.cpp
     test_target_model.cpp
     test_serialization.cpp
     test_tuning.cpp
     test_utilities.cpp
+    ../tools/Quality.cpp
     ../tools/WavFile.cpp
 )
 target_link_libraries(pitchcore_tests PRIVATE pitchcore::pitchcore Catch2::Catch2WithMain)

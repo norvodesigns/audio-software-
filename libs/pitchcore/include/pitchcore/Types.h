@@ -46,13 +46,18 @@ struct Note {
     double driftCents = 0.0;        ///< Change of the vibrato-free pitch from note start to end.
     float confidence = 0.0f;        ///< Mean voicing probability over the note.
     bool correctable = true;        ///< False where the signal is not reliably monophonic (e.g. double stops).
+    /// Second pitch of a double stop (cents, vibrato-free median), NaN for a single note. The note's
+    /// own centre is the pitch the tracker followed (usually the upper note).
+    double secondCents = std::numeric_limits<double>::quiet_NaN();
+
+    bool isDoubleStop() const { return secondCents == secondCents; }
 
     SampleIndex length() const { return end - start; }
 };
 
 /// Result of analysing one source (a take or an imported file).
 struct Analysis {
-    static constexpr int kFormatVersion = 1;
+    static constexpr int kFormatVersion = 2;  ///< 2 added secondCents (double stops).
 
     double sampleRate = 48000.0;
     SampleIndex numSamples = 0;
@@ -61,6 +66,9 @@ struct Analysis {
     /// Vibrato-free pitch per frame in cents (NaN where unvoiced). Used to separate
     /// note centre, drift and vibrato when correcting.
     std::vector<float> centerCents;
+    /// Second simultaneously sounding pitch per frame in cents (NaN where monophonic or unvoiced).
+    /// Empty for analyses written before double-stop detection.
+    std::vector<float> secondCents;
     std::vector<Note> notes;
 
     SampleIndex frameCenter(std::size_t frame) const { return static_cast<SampleIndex>(frame) * hopSize; }
