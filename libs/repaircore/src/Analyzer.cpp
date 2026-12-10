@@ -96,6 +96,96 @@ struct Segment {
     SampleIndex broadbandFrames = 0;  // frames lifting most bands far above their background
 };
 
+/// Centred moving average over `width` values (fewer at the ends).
+std::vector<double> movingAverage(const std::vector<double>& v, int width) {
+    const auto n = static_cast<int>(v.size());
+    const int half = width / 2;
+    std::vector<double> prefix(v.size() + 1, 0.0), out(v.size());
+    for (int i = 0; i < n; ++i) prefix[static_cast<size_t>(i + 1)] = prefix[static_cast<size_t>(i)] + v[static_cast<size_t>(i)];
+    for (int i = 0; i < n; ++i) {
+        const int a = std::max(0, i - half), b = std::min(n, i + half + 1);
+        out[static_cast<size_t>(i)] = (prefix[static_cast<size_t>(b)] - prefix[static_cast<size_t>(a)]) / (b - a);
+    }
+    return out;
+}
+
+/// Centred running minimum over `width` values.
+std::vector<double> movingMinimum(const std::vector<double>& v, int width) {
+    const auto n = static_cast<int>(v.size());
+    const int half = width / 2;
+    std::vector<double> out(v.size());
+    for (int i = 0; i < n; ++i) {
+        double m = v[static_cast<size_t>(i)];
+        for (int j = std::max(0, i - half); j <= std::min(n - 1, i + half); ++j) m = std::min(m, v[static_cast<size_t>(j)]);
+        out[static_cast<size_t>(i)] = m;
+    }
+    return out;
+}
+
+/// Breaths under the playing. A breath is too soft to stand out against the bow noise in broad
+/// bands, but it fills the gaps between the notes' partials with an even hiss, and those gaps
+/// are deep when the spectrum is fine enough (a window twice the usual length). So: how far the
+/// floor between the partials (a low percentile of the bins in each band from 700 Hz to 5.6 kHz)
+/// rises above what it usually is around here, held for at least 0.15 s, where whatever raised
+/// it added far less below 600 Hz (bow noise, chords and knocks reach down there; a breath
+/// barely does).
+/// Returns, per analysis frame, that rise in dB (0 or less where it doesn't count).
+std::vector<double> hiddenBreathScore(const float* mono, SampleIndex numSamples, const StftGrid& grid, SampleIndex frames) {
+    const double sr = grid.sampleRate;
+    std::vector<double> score(static_cast<size_t>(frames), 0.0);
+    const int n = 2 * grid.fftSize;
+    struct Range { double lo, hi; };
+    constexpr std::array<Range, 4> bands{{{700.0, 1400.0}, {1400.0, 2800.0}, {2800.0, 5600.0}, {150.0, 600.0}}};
+    if (bands[2].hi > 0.45 * sr || frames < 8) return score;
+
+    const RealFft fft(n);
+    std::vector<double> window(static_cast<size_t>(n)), buf(static_cast<size_t>(n)), power;
+    for (int i = 0; i < n; ++i) window[static_cast<size_t>(i)] = 0.5 - 0.5 * std::cos(2.0 * kPi * i / n);
+    std::vector<std::complex<double>> spec(static_cast<size_t>(n / 2 + 1));
+    std::array<std::pair<int, int>, 4> bins{};
+    for (size_t b = 0; b < bands.size(); ++b)
+        bins[b] = {static_cast<int>(std::ceil(bands[b].lo * n / sr)), static_cast<int>(std::ceil(bands[b].hi * n / sr))};
+
+    std::array<std::vector<double>, 4> floorDb;
+    for (auto& f : floorDb) f.resize(static_cast<size_t>(frames));
+    for (SampleIndex t = 0; t < frames; ++t) {
+        const SampleIndex s0 = t * grid.hop - n / 2;
+        for (int i = 0; i < n; ++i) {
+            const SampleIndex s = s0 + i;
+            buf[static_cast<size_t>(i)] = s >= 0 && s < numSamples ? static_cast<double>(mono[s]) * window[static_cast<size_t>(i)] : 0.0;
+        }
+        fft.forward(buf.data(), spec.data());
+        for (size_t b = 0; b < bands.size(); ++b) {
+            power.clear();
+            for (int k = bins[b].first; k < bins[b].second; ++k) power.push_back(std::norm(spec[static_cast<size_t>(k)]));
+            floorDb[b][static_cast<size_t>(t)] = toDb(percentile(power, 0.2));
+        }
+    }
+
+    const double hopSec = grid.hop / sr;
+    auto odd = [](int w) { return std::max(1, w | 1); };
+    const int smooth = odd(static_cast<int>(std::lround(0.1 / hopSec)));
+    const int hold = odd(static_cast<int>(std::lround(0.15 / hopSec)));
+    const int around = std::max(4, static_cast<int>(std::lround(1.86 / hopSec)));
+    std::array<std::vector<double>, 4> level, usual;
+    for (size_t b = 0; b < bands.size(); ++b) {
+        level[b] = movingAverage(floorDb[b], smooth);
+        usual[b] = runningPercentile(level[b], around, 4, 0.5);
+    }
+    std::vector<double> s(static_cast<size_t>(frames));
+    for (size_t i = 0; i < s.size(); ++i) {
+        double rise = 0.0, addedAbove = 0.0;
+        for (size_t b = 0; b < 3; ++b) {
+            rise += (level[b][i] - usual[b][i]) / 3.0;
+            addedAbove += (fromDb(level[b][i]) - fromDb(usual[b][i])) / (bands[b].hi - bands[b].lo) / 3.0;
+        }
+        const double addedBelow = (fromDb(level[3][i]) - fromDb(usual[3][i])) / (bands[3].hi - bands[3].lo);
+        s[i] = addedBelow >= 0.5 * addedAbove ? std::min(rise, 0.0) : rise;
+    }
+    score = movingMinimum(s, hold);
+    return score;
+}
+
 }  // namespace
 
 //==============================================================================
@@ -496,6 +586,9 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
     }
 
     const bool hasAir = edge[kAir + 1] > edge[kAir];
+    // How much an even hiss fills the gaps between the partials (see hiddenBreathScore).
+    const auto breathScore = settings.detectBreaths ? hiddenBreathScore(mono, numSamples, grid, frames)
+                                                    : std::vector<double>(static_cast<size_t>(frames), 0.0);
     for (const auto& s : segments) {
         // Above the threshold for little more than one window's length: a click (every frame
         // that overlaps it hears it), left to the click detector.
@@ -546,6 +639,25 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
         double strongestAbove = 0.0;  // the largest rise in any band above the rumble band
         for (int b = kLow; b < kNumBands; ++b)
             if (b != kAir || hasAir) strongestAbove = std::max(strongestAbove, p[static_cast<size_t>(b)]);
+        // Whether the notes sound through most of it, and how loudly; and how much of a hiss it
+        // leaves between their partials.
+        int withNotes = 0;
+        double tonalSum = 0.0, fill = -200.0;
+        for (SampleIndex t = s.firstFrame; t <= s.lastFrame; ++t) {
+            const auto& f = features[static_cast<size_t>(t)];
+            withNotes += f.mainF0 > 0.0 ? 1 : 0;
+            tonalSum += f.tonalDb;
+            fill = std::max(fill, breathScore[static_cast<size_t>(t)]);
+        }
+        const auto segFrames = static_cast<double>(s.lastFrame - s.firstFrame + 1);
+        const bool underNotes = withNotes > segFrames / 2.0;
+        const bool duringLoudPlaying = tonalSum / segFrames >= loudTonal - 7.0;
+
+        // A rumble can come with bow noise above it, but it stands out most in the lowest band.
+        if (p[kRumble] >= onDb + 8.0 && p[kRumble] >= strongestAbove + 2.0 && dur >= 0.3) {
+            if (settings.detectRumble) toEvent(s, EventKind::rumble, 0.0, 200.0, p[kRumble]);
+            continue;
+        }
 
         // Rumble: the lowest band is where the noise is loudest, and it rises far more there than
         // anywhere above (the music in the other bands makes what the noise adds there unsure).
@@ -571,7 +683,8 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
                 continue;
             }
             // Turning a page takes a while; a shorter rustle of highs is the bow's attack.
-            if (settings.detectPageTurns && dur >= 0.35) toEvent(s, EventKind::pageTurn, 100.0, nyquist, strongest);
+            // Paper rustles far above the room up there; the bow's own noise barely does.
+            if (settings.detectPageTurns && dur >= 0.35 && p[kAir] >= onDb + 4.0) toEvent(s, EventKind::pageTurn, 100.0, nyquist, strongest);
             continue;
         }
         // Cough: a short burst in the voice's range (strongest from 600 Hz to 6 kHz, with some
@@ -582,23 +695,32 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
             // A cough lifts most bands at once for a while. Short of that, the burst is the
             // bow's own (an accent, a string crossing).
             const double broadFor = static_cast<double>(s.broadbandFrames) * hopSec;
-            if (settings.detectCoughs && broadFor >= 0.05) toEvent(s, EventKind::cough, 100.0, 8000.0, strongest);
+            // A cough is a burst of breath noise, so it reaches well above 6 kHz too, if more softly.
+            const bool reachesHighs = !hasAir || p[kAir] >= onDb + 3.0;
+            if (settings.detectCoughs && broadFor >= 0.05 && reachesHighs) toEvent(s, EventKind::cough, 100.0, 8000.0, strongest);
             continue;
         }
         // Breath: a soft hiss in the mids and highs, without much below 600 Hz or above 6 kHz.
         if (dur >= 0.15 && std::max(A[kMid], A[kHigh]) >= loudest - 0.01 && A[kHigh] >= A[kMid] - 4.0 && A[kLow] < loudest - 6.0
             && air < loudest - 6.0) {
-            if (settings.detectBreaths && dur <= 2.0) toEvent(s, EventKind::breath, 400.0, 6000.0, strongest);
+            // Under the notes, bow noise looks the same in broad bands; a breath also fills the gaps
+            // between their partials.
+            const bool fills = !underNotes || fill >= onDb - 2.0;
+            if (settings.detectBreaths && dur <= 2.0 && fills) toEvent(s, EventKind::breath, 400.0, 6000.0, strongest);
             continue;
         }
         // Creak: low-mid rasp, little above 2 kHz, that goes on for a while and stands out (a
         // short or faint one is the bow digging into a low string). Creaks made of separate
         // knocks are found as trains of clicks.
         if (std::max(A[kLow], A[kMid]) >= loudest - 0.01 && A[kHigh] < loudest - 6.0) {
-            if (settings.detectCreaks && dur >= 0.25 && dur <= 3.0 && strongest >= onDb + 6.0) toEvent(s, EventKind::creak, 80.0, 3000.0, strongest);
+            // During loud playing that is the bow on the low strings.
+            if (settings.detectCreaks && dur >= 0.25 && dur <= 3.0 && strongest >= onDb + 6.0 && !duringLoudPlaying)
+                toEvent(s, EventKind::creak, 80.0, 3000.0, strongest);
             continue;
         }
-        if (dur >= 0.06 && strongest >= onDb + 6.0) toEvent(s, EventKind::other, 0.0, nyquist, strongest);
+        // Anything else: under the notes only what stands far out (the bow makes all sorts of
+        // brief noises a little above the usual).
+        if (dur >= 0.06 && strongest >= onDb + (underNotes ? 14.0 : 6.0)) toEvent(s, EventKind::other, 0.0, nyquist, strongest);
     }
     checkProgress(progress, 0.75);
 
@@ -671,6 +793,34 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
         }
         std::sort(a.events.begin(), a.events.end(), byStart);
     }
+
+    // Breaths hidden under the playing (see hiddenBreathScore), where nothing else was found.
+    if (settings.detectBreaths) {
+        const auto& score = breathScore;
+        const double threshold = onDb + 1.0;
+        const auto maxReach = static_cast<SampleIndex>(0.4 / hopSec);
+        for (SampleIndex t = 0; t < frames;) {
+            if (score[static_cast<size_t>(t)] <= threshold) { ++t; continue; }
+            SampleIndex end = t;
+            double peak = 0.0;
+            while (end < frames && score[static_cast<size_t>(end)] > threshold) peak = std::max(peak, score[static_cast<size_t>(end++)]);
+            // The score holds only where the whole 0.15 s around it rose; the breath's softer start
+            // and end reach further.
+            Segment s;
+            s.firstFrame = t;
+            s.lastFrame = end - 1;
+            for (SampleIndex n = 0; n < maxReach && s.firstFrame > 0 && score[static_cast<size_t>(s.firstFrame - 1)] > 0.0; ++n) --s.firstFrame;
+            for (SampleIndex n = 0; n < maxReach && s.lastFrame + 1 < frames && score[static_cast<size_t>(s.lastFrame + 1)] > 0.0; ++n) ++s.lastFrame;
+            const double dur = static_cast<double>(s.lastFrame - s.firstFrame + 1) * hopSec;
+            t = end;
+            if (dur > 2.5) continue;
+            const SampleIndex from = s.firstFrame * grid.hop, to = s.lastFrame * grid.hop;
+            bool taken = false;
+            for (const auto& e : a.events) taken = taken || (e.range.start < to && e.range.end > from);
+            if (!taken) toEvent(s, EventKind::breath, 400.0, 6000.0, peak);
+        }
+    }
+    std::sort(a.events.begin(), a.events.end(), byStart);
 
     checkProgress(progress, 1.0);
     return a;
