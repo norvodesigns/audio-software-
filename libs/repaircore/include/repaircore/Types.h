@@ -80,7 +80,7 @@ struct Analysis {
     /// Raised when what the analysis finds changes, so cached analyses are made again
     /// (2: bow noise at note changes is no longer reported; 3: nor are bright passages, loud
     /// attacks, fades, or short bursts taken for coughs, page turns and creaks).
-    static constexpr int kFormatVersion = 3;
+    static constexpr int kFormatVersion = 4;
 
     double sampleRate = 48000.0;
     SampleIndex numSamples = 0;

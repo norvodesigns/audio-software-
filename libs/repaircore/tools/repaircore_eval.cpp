@@ -107,7 +107,7 @@ double energy(const tools::AudioData& x, SampleRange r) {
 
 /// Plants one of each kind of noise (and several clicks) at random places, at levels relative to
 /// the playing around them.
-std::vector<Planted> plant(tools::AudioData& audio, unsigned seed) {
+std::vector<Planted> plant(tools::AudioData& audio, unsigned seed, double louderDb) {
     const double sr = audio.sampleRate;
     const auto n = static_cast<SampleIndex>(audio.numSamples());
     const auto mono = monoOf(audio);
@@ -134,7 +134,7 @@ std::vector<Planted> plant(tools::AudioData& audio, unsigned seed) {
             }
             kinds.push_back(spec.kind);
             sounds.push_back(std::move(sound));
-            levels.push_back(relDb);
+            levels.push_back(relDb + louderDb);
         }
 
     // Places: the noises in a random order, never overlapping and at least kGap apart (closer
@@ -189,15 +189,17 @@ RepairEdit healAll(const std::vector<DetectedEvent>& events) {
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::fprintf(stderr, "usage: repaircore-eval <recording.wav> [--out dir] [--seeds N]\n");
+        std::fprintf(stderr, "usage: repaircore-eval <recording.wav> [--out dir] [--seeds N] [--louder dB]\n");
         return 2;
     }
     std::string path = argv[1], outDir;
     int seeds = 5;
+    double louderDb = 0.0;  // plant every noise this much louder than usual
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--out" && i + 1 < argc) outDir = argv[++i];
         else if (a == "--seeds" && i + 1 < argc) seeds = std::atoi(argv[++i]);
+        else if (a == "--louder" && i + 1 < argc) louderDb = std::atof(argv[++i]);
     }
 
     tools::AudioData clean;
@@ -231,7 +233,7 @@ int main(int argc, char** argv) {
     double damage = 0, damageRef = 0;
     for (int s = 1; s <= seeds; ++s) {
         tools::AudioData noisy = clean;
-        const auto planted = plant(noisy, static_cast<unsigned>(s * 7919));
+        const auto planted = plant(noisy, static_cast<unsigned>(s * 7919), louderDb);
         totalPlanted += static_cast<int>(planted.size());
         const auto mono = monoOf(noisy);
         const Analysis a = analyse(mono.data(), n, sr);
