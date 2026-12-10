@@ -232,7 +232,7 @@ std::vector<DetectedEvent> detectClicks(const float* x, SampleIndex numSamples, 
         return std::max(segMedian[static_cast<size_t>(i0)], segMedian[static_cast<size_t>(i1)]) * (1.0 - 0.0 * f);
     };
 
-    const double k = 16.0 - 8.0 * sensitivity;  // 12 x the typical error at the default
+    const double k = 14.0 - 8.0 * sensitivity;  // 10 x the typical error at the default
     const SampleIndex bridge = static_cast<SampleIndex>(0.001 * sampleRate);
     const SampleIndex maxLen = static_cast<SampleIndex>(0.006 * sampleRate);
     const SampleIndex onsetGuard = static_cast<SampleIndex>(0.02 * sampleRate);

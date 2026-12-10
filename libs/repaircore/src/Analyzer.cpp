@@ -696,7 +696,7 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
             // bow's own (an accent, a string crossing).
             const double broadFor = static_cast<double>(s.broadbandFrames) * hopSec;
             // A cough is a burst of breath noise, so it reaches well above 6 kHz too, if more softly.
-            const bool reachesHighs = !hasAir || p[kAir] >= onDb + 3.0;
+            const bool reachesHighs = !hasAir || (p[kAir] >= onDb + 3.0 && air >= loudest - 16.0);
             if (settings.detectCoughs && broadFor >= 0.05 && reachesHighs) toEvent(s, EventKind::cough, 100.0, 8000.0, strongest);
             continue;
         }
@@ -705,7 +705,7 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
             && air < loudest - 6.0) {
             // Under the notes, bow noise looks the same in broad bands; a breath also fills the gaps
             // between their partials.
-            const bool fills = !underNotes || fill >= onDb - 2.0;
+            const bool fills = !underNotes || fill >= onDb - 1.0;
             if (settings.detectBreaths && dur <= 2.0 && fills) toEvent(s, EventKind::breath, 400.0, 6000.0, strongest);
             continue;
         }
@@ -739,11 +739,18 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
     {
         std::vector<DetectedEvent> merged;
         const auto maxGap = static_cast<SampleIndex>(0.3 * sampleRate);
-        for (const auto& e : a.events)
-            if (!merged.empty() && merged.back().kind == e.kind && e.range.start - merged.back().range.end <= maxGap)
+        for (const auto& e : a.events) {
+            // A noise without a name right next to a named one is part of it (the tail of a
+            // cough, say).
+            const bool joins = !merged.empty() && e.range.start - merged.back().range.end <= maxGap
+                               && (merged.back().kind == e.kind || e.kind == EventKind::other || merged.back().kind == EventKind::other);
+            if (joins) {
+                if (merged.back().kind == EventKind::other) merged.back().kind = e.kind;
                 absorb(merged.back(), e);
-            else
+            } else {
                 merged.push_back(e);
+            }
+        }
         a.events.swap(merged);
     }
 
@@ -786,7 +793,9 @@ Analysis analyse(const float* mono, SampleIndex numSamples, double sampleRate, c
             DetectedEvent* host = nullptr;
             for (auto& e : a.events)
                 if (c.range.start < e.range.end + near && e.range.start - near < c.range.end) host = &e;
-            if (host != nullptr && (c.kind != EventKind::creak || host->kind == EventKind::creak))
+            // (A rattle inside a page turn is its crinkling.)
+            const bool inside = host != nullptr && c.range.start >= host->range.start && c.range.end <= host->range.end;
+            if (host != nullptr && (c.kind != EventKind::creak || host->kind == EventKind::creak || inside))
                 absorb(*host, c);
             else
                 a.events.push_back(c);

@@ -342,3 +342,42 @@ TEST_CASE("A take that fades out to digital silence has no noises in the fade", 
     for (const auto& e : a.events) UNSCOPED_INFO("found " << toString(e.kind) << " at " << e.range.start / sr << " s");
     for (const auto& e : a.events) CHECK(e.range.end < static_cast<SampleIndex>(fadeFrom));
 }
+
+TEST_CASE("Breaths under continuous playing are found, and the bow's own noise isn't one", "[analysis][detect]") {
+    // A breath 15 dB under the playing barely changes any broad band, but it fills the gaps
+    // between the partials; the playing with no breaths in it has nothing to report.
+    auto music = violinPhrase(sr, 24.0, 61, 1000, 0.0);
+    tools::Rng nrng(62);
+    const auto room = tools::roomNoise(sr, music.size(), nrng);
+    for (size_t i = 0; i < music.size(); ++i) music[i] += static_cast<float>(0.0005 * room[i]);
+    {
+        const auto a = analyse(music.data(), static_cast<SampleIndex>(music.size()), sr);
+        for (const auto& e : a.events) UNSCOPED_INFO("clean: found " << toString(e.kind) << " at " << e.range.start / sr << " s");
+        CHECK(a.events.size() <= 1);
+    }
+
+    tools::Rng rng(63);
+    const double times[] = {4.0, 11.0, 18.0};
+    std::vector<SampleRange> truths;
+    for (double at : times) {
+        const auto breath = tools::breath(sr, 0.7, rng);
+        const auto s = static_cast<size_t>(at * sr);
+        const double local = rmsDb(music, s - static_cast<size_t>(sr), s + breath.size() + static_cast<size_t>(sr));
+        tools::addScaled(music, static_cast<SampleIndex>(s), breath, std::pow(10.0, (local - 15.0) / 20.0));
+        truths.push_back({static_cast<SampleIndex>(s), static_cast<SampleIndex>(s + breath.size())});
+    }
+    const auto a = analyse(music.data(), static_cast<SampleIndex>(music.size()), sr);
+    for (const auto& e : a.events) UNSCOPED_INFO("found " << toString(e.kind) << " " << e.range.start / sr << "-" << e.range.end / sr << " s");
+    for (const auto& truth : truths) {
+        const DetectedEvent* hit = nullptr;
+        for (const auto& e : a.events)
+            if (e.range.overlaps(truth)) hit = &e;
+        INFO("breath at " << truth.start / sr << " s: " << (hit ? toString(hit->kind) : "missed"));
+        REQUIRE(hit != nullptr);
+        CHECK(hit->kind == EventKind::breath);
+        // The heal box covers most of it.
+        const SampleIndex covered = std::min(hit->range.end, truth.end) - std::max(hit->range.start, truth.start);
+        CHECK(covered >= truth.length() / 2);
+    }
+    CHECK(a.events.size() <= truths.size() + 1);
+}
